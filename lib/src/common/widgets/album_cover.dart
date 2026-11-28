@@ -35,11 +35,19 @@ const List<int> coverDecodeSteps = <int>[
   768, 832, 896, 960, 1024,
 ];
 
+/// 缩略图（物理像素不超过 [coverThumbPixels]）额外多解的比例。
+/// 只按「显示像素数」取档，正好够用但一点余量都没有：`BoxFit.cover` 的裁切、
+const double coverThumbBoost = 1.25;
+const double coverThumbPixels = 160;
+
 /// 某块封面该按多少像素宽解码：向上取到最近的档位。
 int coverDecodeWidth(double logicalSize, double devicePixelRatio) {
   final double pixels = logicalSize * devicePixelRatio;
+  final double target = pixels <= coverThumbPixels
+      ? pixels * coverThumbBoost
+      : pixels;
   for (final int step in coverDecodeSteps) {
-    if (pixels <= step) {
+    if (target <= step) {
       return step;
     }
   }

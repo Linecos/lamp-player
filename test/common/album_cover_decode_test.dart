@@ -43,9 +43,17 @@ int _decodeWidth(WidgetTester tester) {
 void main() {
   test('解码宽度向上取到固定档位，不再是「每个尺寸一份」', () {
     expect(coverDecodeWidth(240, 1.0), 256);
-    expect(coverDecodeWidth(40, 1.25), 56);
-    // 超过最大档就封顶，别去解一张 4K 的封面
     expect(coverDecodeWidth(3000, 2.0), coverDecodeSteps.last);
+  });
+
+  test('小缩略图多解一档，大图不受影响', () {
+    // 没有余量，BoxFit.cover 的裁切和非方形封面都会把它摊成放大插值
+    expect(coverDecodeWidth(56, 1.5), 112);
+    expect(coverDecodeWidth(44, 1.5), 96);
+    expect(coverDecodeWidth(40, 1.25), 64);
+    // 大图保持原样：那里每加一档都是几百 KB
+    expect(coverDecodeWidth(240, 1.5), 384);
+    expect(coverDecodeWidth(190, 1.0), 192);
   });
 
   test('档位之间差得不多也不重叠', () {
