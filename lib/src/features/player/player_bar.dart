@@ -489,16 +489,21 @@ class _PlayerBarLeft extends StatelessWidget {
                   tag: coverHeroTag,
                   createRectTween: (Rect? begin, Rect? end) =>
                       RectTween(begin: begin, end: end),
-                  // 飞行期间播放条这一端**继续画自己的小封面**：Hero 默认把两端
-                  // 都换成空白，封面一走，这块就空了——页面的淡入还没盖到这里，
-                  // 露出来的是播放条底色 + 鼠标悬停的那层高亮，看着就是一块亮灰
-                  // 圆盘「闪一下」。原图留着，`AlbumCover` 的图片订阅也就一直活着，
-                  // 落地时直接接上（不用像以前那样靠 `Offstage` 挂树）。
-                  placeholderBuilder: (
-                    BuildContext context,
-                    Size size,
-                    Widget child,
-                  ) => SizedBox.fromSize(size: size, child: child),
+                  // 飞行期间这一端只铺播放条的底色：以前把原图留着，封面一边
+                  // 飞一边在原点又留一张，看着像根本没飞走。可也不能空着——
+                  // 底下是播放条底色 + 鼠标悬停那一圈高亮，空出来就是一块亮灰
+                  // 圆盘。所以垫一层不透明底色把高亮盖掉，原封面用 `Offstage`
+                  // 继续挂着：不布局不绘制，图片订阅却还活着，落地那一帧不用
+                  // 重新解码（与播放页那端同一个写法）。
+                  placeholderBuilder:
+                      (BuildContext context, Size size, Widget child) =>
+                          SizedBox.fromSize(
+                            size: size,
+                            child: ColoredBox(
+                              color: scheme.surfaceContainerHigh,
+                              child: Offstage(child: child),
+                            ),
+                          ),
                   // 圆形封面与小封面共用同一个旋转相位：播放页退出时封面是
                   // 「接着转」飞回来的，落地也不会突然跳回正面（见 CoverSpin）
                   child: SpinningCover(

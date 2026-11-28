@@ -429,11 +429,12 @@ void main() {
     );
     expect(hero.tag, coverHeroTag);
 
-    // 占位要**继续画着原封面**：飞行期间两端都被换成占位，播放条这块一空，
-    // 页面的淡入还没盖到这儿，露出来的就是播放条底色 + 悬停高亮那一层，
-    // 看着是一块亮灰圆盘「闪一下」（2026-11-22 的实拍）。
-    // 也不能包 `Opacity`：Impeller 会把透明度下推给绘制内容，碰到底层带模糊的
-    // 直接断言失败并逐帧退回 saveLayer。
+    // 占位**不能再画原封面**：Hero 飞行时两端都被换成占位，原点要是继续画着
+    // 那张小图，封面一边飞一边原地留一张，看着像根本没飞走（2026-11-28 的实拍）。
+    // 但也不能空成一片 —— 底下是播放条底色 + 悬停高亮，空出来是一块亮灰圆盘，
+    // 落地时还会因为图片订阅断了退回灰底音符盘（2026-11-22 的实拍）。
+    // 做法：垫一层与播放条同色的不透明底把高亮盖掉，原封面用 `Offstage` 继续
+    // 挂着 —— 不布局不绘制，图片订阅却还在，落地那一帧直接接上。
     expect(hero.placeholderBuilder, isNotNull);
     const Widget probe = SizedBox(width: 8, height: 8);
     final Widget placeholder = hero.placeholderBuilder!(
@@ -441,13 +442,18 @@ void main() {
       const Size(56, 56),
       probe,
     );
-    expect(placeholder, isNot(isA<Opacity>()));
-    expect(placeholder, isNot(isA<Offstage>()));
+    expect(placeholder, isA<SizedBox>());
+    final Widget backdrop = (placeholder as SizedBox).child!;
+    expect(backdrop, isA<ColoredBox>(), reason: '先铺一层不透明底色盖住悬停高亮');
     expect(
-      (placeholder as SizedBox).child,
-      same(probe),
-      reason: '占位继续画原封面，别换成一无所有的空白',
+      (backdrop as ColoredBox).color,
+      Theme.of(tester.element(find.byType(AlbumCover)))
+          .colorScheme
+          .surfaceContainerHigh,
+      reason: '底色必须与播放条本身一致，否则就是一个看得见的方块',
     );
+    expect(backdrop.child, isA<Offstage>());
+    expect((backdrop.child! as Offstage).child, same(probe));
 
     // Hero 外面要有绘制边界：起飞 / 落地把占位换回封面时，脏区只到这一小块，
     // 不会把整个播放条拖着重画
@@ -493,6 +499,33 @@ void main() {
     await tester.tap(cover);
     await tester.pump();
     expect(opens, 1);
+  });
+
+  testWidgets('飞行占位建得出来，尺寸仍是封面大小', (WidgetTester tester) async {
+    await _pumpBar(tester, track: sampleTrack(title: '夜航'));
+    final Hero hero = tester.widget<Hero>(
+      find.ancestor(of: find.byType(AlbumCover), matching: find.byType(Hero)),
+    );
+    final Widget placeholder = hero.placeholderBuilder!(
+      tester.element(find.byType(AlbumCover)),
+      const Size(56, 56),
+      const SizedBox(width: 8, height: 8),
+    );
+
+    // 只检查 widget 树不够：`Offstage` 在紧约束下要是退化成 0 尺寸会抛断言，
+    // 而那是在真正起飞的那一帧才炸的
+    await tester.pumpWidget(MaterialApp(home: Center(child: placeholder)));
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(
+        find.descendant(
+          of: find.byType(SizedBox),
+          matching: find.byType(ColoredBox),
+        ),
+      ),
+      const Size(56, 56),
+      reason: '底色要正好铺满封面原来的位置',
+    );
   });
 
   testWidgets('圆形封面时播放条小封面跟着同一相位转', (WidgetTester tester) async {
