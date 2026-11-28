@@ -50,6 +50,15 @@ class ThemeReveal extends StatefulWidget {
   /// 遮盖层的 key，测试与目检用
   static const ValueKey<String> overlayKey = ValueKey<String>('theme-reveal');
 
+  /// 是否正有一圈在扩。
+  ///
+  /// [ThemeController.setMode] 拿它挡掉揭示期间的第二下：主题本身是一帧切完的，
+  /// 半路再切一次只能把这一圈收掉、屏幕直接跳到最终主题 —— 连点两下就是
+  /// 「闪一下白」，比没有动画还难看。400ms 走完再放开。
+  static bool get isRevealing => _revealing;
+
+  static bool _revealing = false;
+
   @override
   State<ThemeReveal> createState() => _ThemeRevealState();
 }
@@ -89,12 +98,14 @@ class _ThemeRevealState extends State<ThemeReveal>
     if (previous == null || previous == next) {
       return;
     }
-    // 上一段还没走完又切了（连点两下 / 系统连续切换）：直接把旧画面收掉，
+    // 上一段还没走完又切了（系统跟着明暗变化，用户在 400ms 内的连点已被
+    // [ThemeReveal.isRevealing] 挡在 setMode 门口）：直接把旧画面收掉，
     // 这一帧就是最终主题。再从头揭一次的话圆会从零半径开始，屏幕会先
     // 「跳回」最初那一帧，比没有动画还难看。
     final ui.Image? running = _snapshot;
     if (running != null) {
       _controller.stop();
+      ThemeReveal._revealing = false;
       setState(() => _snapshot = null);
       _disposeAfterFrame(running);
       return;
@@ -107,6 +118,7 @@ class _ThemeRevealState extends State<ThemeReveal>
     final ui.Image? stale = _snapshot;
     _snapshot = snapshot;
     _origin = _lastPointerDown;
+    ThemeReveal._revealing = true;
     _controller.forward(from: 0);
     if (stale != null) {
       _disposeAfterFrame(stale);
@@ -139,6 +151,7 @@ class _ThemeRevealState extends State<ThemeReveal>
     if (status != AnimationStatus.completed) {
       return;
     }
+    ThemeReveal._revealing = false;
     final ui.Image? snapshot = _snapshot;
     if (snapshot == null) {
       return;
@@ -156,6 +169,8 @@ class _ThemeRevealState extends State<ThemeReveal>
 
   @override
   void dispose() {
+    // 组件被拆掉时这一圈也就没了，别把「正在揭示」留给下一个实例
+    ThemeReveal._revealing = false;
     _controller.dispose();
     _snapshot?.dispose();
     _snapshot = null;

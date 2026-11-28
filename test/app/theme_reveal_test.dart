@@ -112,7 +112,7 @@ void main() {
     );
   });
 
-  testWidgets('扩散途中再切一次：上一段直接收掉，不再从头铺', (WidgetTester tester) async {
+  testWidgets('扩散途中再切一次：这一下丢掉，圆不能被剪断', (WidgetTester tester) async {
     final ThemeController controller = ThemeController(
       initialMode: ThemeMode.light,
     );
@@ -123,21 +123,37 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
     expect(find.byKey(ThemeReveal.overlayKey), findsOneWidget);
+    final double before = painterOf(tester).progress.value;
 
-    // 圆才扩到一半又点了一次：应该立刻收掉旧画面，而不是从零半径重新揭一遍
-    // （那会让屏幕先跳回最初那一帧）
+    // 圆才扩到一半又点了一次深浅色：不能把这一圈剪断（剪断等于屏幕直接跳到
+    // 最终配色，比没有动画还难看），直接把这一下丢掉，让它铺完
     unawaited(controller.setMode(ThemeMode.light));
     await tester.pump();
 
+    expect(controller.mode, ThemeMode.dark, reason: '第二下不生效');
     expect(
       find.byKey(ThemeReveal.overlayKey),
-      findsNothing,
-      reason: '连点第二下就别再从头揭，直接显示最终主题',
+      findsOneWidget,
+      reason: '圆还在，没被收掉',
     );
-    expect(tester.takeException(), isNull);
+    expect(
+      painterOf(tester).progress.value,
+      greaterThanOrEqualTo(before),
+      reason: '进度只往前走，不能跳回',
+    );
     expect(
       Theme.of(tester.element(find.text('内容'))).brightness,
-      Brightness.light,
+      Brightness.dark,
     );
+
+    await tester.pumpAndSettle();
+    expect(find.byKey(ThemeReveal.overlayKey), findsNothing, reason: '铺完照样收掉');
+
+    // 走完之后再点就正常生效（门只在揭示期间关着）
+    expect(ThemeReveal.isRevealing, isFalse);
+    unawaited(controller.setMode(ThemeMode.light));
+    await tester.pump();
+    expect(controller.mode, ThemeMode.light);
+    expect(find.byKey(ThemeReveal.overlayKey), findsOneWidget);
   });
 }

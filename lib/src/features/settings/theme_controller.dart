@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../app/theme_reveal.dart';
 import '../../common/text/lyric_font.dart';
 import '../../theme/app_theme.dart';
 
@@ -193,6 +194,11 @@ class ThemeController extends ChangeNotifier {
 
   Future<void> setMode(ThemeMode mode) async {
     if (_disposed || mode == _mode) {
+      return;
+    }
+    // 深浅色揭示正在铺：主题是一帧切完的，这一下只会把那一圈收掉、屏幕直接
+    // 跳到最终配色（连点两下就是闪一下），等这 400ms 走完再放开
+    if (ThemeReveal.isRevealing) {
       return;
     }
     _userChanged = true;
