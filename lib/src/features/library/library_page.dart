@@ -403,6 +403,21 @@ class _LibraryPageState extends State<LibraryPage>
     end: Offset.zero,
   ).animate(_sectionFadeCurve);
   bool _railExpanded = true;
+
+  /// 侧栏宽度动画正在跑
+  bool _railAnimating = false;
+  Timer? _railSettleTimer;
+
+  /// 隐藏分区按这个宽度布局。
+  ///
+  /// 取**静止时**内容区的实际宽度，和显示中的分区一模一样：这样切过去时约束
+  /// 不变，整个分区子树不用重排（实测切一次省掉 150ms 上下的重排）。
+  /// 以前写死「窗口宽 − 收起后的侧栏宽」，展开状态下两者差 148，于是每次
+  /// 切换都要把新旧两棵子树各重排一遍。
+  ///
+  /// 侧栏展开 / 收起动画期间**保持旧值**：那 180ms 里内容区宽度每帧都在变，
+  /// 跟着变就等于每帧把所有访问过的分区重排一遍（当年测到 20~30ms/帧）。
+  double? _sectionRestWidth;
   LibrarySort _sort = LibrarySort.defaultSort;
 
   /// 当前排序方向：true = 升序（标题 A→Z、时长短→长），false = 降序。
@@ -1243,6 +1258,7 @@ class _LibraryPageState extends State<LibraryPage>
     _saveTimer?.cancel();
     _sessionTimer?.cancel();
     _sectionRefreshTimer?.cancel();
+    _railSettleTimer?.cancel();
     _deviceTimer?.cancel();
     _nowPlayingDeviceTimer?.cancel();
     _coverSeedTimer?.cancel();
@@ -2458,6 +2474,16 @@ class _LibraryPageState extends State<LibraryPage>
     // 侧栏宽度动画每一帧的成本就只剩它自己
     _railNotifier.value = _railExpanded;
     _saveSessionNow();
+    // 宽度动画期间藏着的分区不许跟着变宽变窄（见 [_sectionRestWidth]），
+    // 动画落定后再按新宽度重排一次
+    _railAnimating = true;
+    _railSettleTimer?.cancel();
+    _railSettleTimer = Timer(LibraryRail.animationDuration, () {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _railAnimating = false);
+    });
   }
 
   /// 放歌时订阅频谱流，暂停 / 停止就退订：BASS 取 FFT 也是跨线程命令，
@@ -3090,6 +3116,19 @@ class _LibraryPageState extends State<LibraryPage>
       ..._sections.keys,
       _displayedSection,
     };
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        // 记下静止时的内容区宽度（只在侧栏不动时更新，动画期间保持旧值）。
+        // 这里直接赋值、不 setState：本次 build 紧接着就会读到它
+        if (!_railAnimating) {
+          _sectionRestWidth = constraints.maxWidth;
+        }
+        return _sectionsStack(context, visited);
+      },
+    );
+  }
+
+  Widget _sectionsStack(BuildContext context, Set<LibrarySection> visited) {
     final Widget sections = Stack(
       fit: StackFit.expand,
       children: <Widget>[
@@ -3182,11 +3221,18 @@ class _LibraryPageState extends State<LibraryPage>
   /// 变化的宽度，约束稳定下来，就不会每帧重排了；切回来时宽度变一次，正常。
   Widget _sectionBody(BuildContext context, LibrarySection section) {
     final Widget built = _cachedSection(context, section);
-    if (section == _displayedSection) {
-      return built;
-    }
+    // **两种状态都要这层 SizedBox**，不能只给藏着的分区包。
+    //
+    // 以前显示中的分区直接返回、藏着的才包一层，于是它俩在树里是「两种
+    // widget」：切走 / 切回时 `canUpdate` 判 false，整棵分区的 Element 被拆掉
+    // 重建——滚动位置、图片订阅、布局全丢，实测一帧 150~200ms，就是切页时
+    // 卡的那一下。始终包着，Element 就一直在原位，切回去只是换个约束。
     return SizedBox(
-      width: MediaQuery.sizeOf(context).width - LibraryRail.collapsedWidth,
+      width: section == _displayedSection
+          // 显示中的跟着内容区走（侧栏展开 / 收起时每帧变），
+          // 只有它看得见，该重排的就它一个
+          ? double.infinity
+          : _sectionRestWidth ?? double.infinity,
       child: built,
     );
   }

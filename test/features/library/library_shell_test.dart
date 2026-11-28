@@ -356,6 +356,64 @@ void main() {
     expect(find.text('2 位艺术家'), findsOneWidget);
   });
 
+  testWidgets('切分区时选中背景滑过去，不是一块熄一块亮', (WidgetTester tester) async {
+    await pumpLibrary(tester);
+    final Finder indicator = find.byKey(
+      const ValueKey<String>('rail-indicator'),
+    );
+    expect(indicator, findsOneWidget);
+
+    // 量中心而不是上沿：胶囊移动时会被拉长一点（速度越大越长），上沿跟着抖
+    final double start = tester.getCenter(indicator).dy;
+    await tester.tap(
+      find.descendant(of: find.byType(LibraryRail), matching: find.text('设置')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    // 半程：胶囊在两个条目之间，既不还停在原处，也还没到终点
+    final double mid = tester.getCenter(indicator).dy;
+    expect(mid, greaterThan(start), reason: '已经开始往下走');
+    expect(mid, lessThan(start + 7 * 58), reason: '80ms 时还在路上，不是瞬移到位');
+
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(indicator).dy,
+      closeTo(start + 7 * 58, 0.5),
+      reason: '最后停在「设置」那一项上（第 8 项，行距 58）',
+    );
+  });
+
+  testWidgets('主线程卡一帧时，选中背景也不会瞬移到终点', (WidgetTester tester) async {
+    await pumpLibrary(tester);
+    final Finder indicator = find.byKey(
+      const ValueKey<String>('rail-indicator'),
+    );
+    final double start = tester.getCenter(indicator).dy;
+
+    await tester.tap(
+      find.descendant(of: find.byType(LibraryRail), matching: find.text('歌单')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    final double before = tester.getCenter(indicator).dy;
+
+    // 主线程被占住 120ms（切分区要建整屏子树、还要同步查库）：弹簧按帧时间戳
+    // 推进的话这一段会整段补上，胶囊直接窜到终点——看到的正是「顿一下 + 瞬间
+    // 到达 + 回弹」。现在单帧步长截到 32ms，最多走两三成路程
+    await tester.pump(const Duration(milliseconds: 120));
+    final double after = tester.getCenter(indicator).dy;
+    expect(
+      after - before,
+      lessThan(40),
+      reason: '一帧最多推进 32ms 的量，不该把 120ms 全补上（实测 ${after - before}px）',
+    );
+    expect(after, lessThan(start + 58), reason: '还在半路');
+
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(indicator).dy, closeTo(start + 58, 0.5));
+  });
+
   testWidgets('收起后选中项背景是正圆，不是竖椭圆', (WidgetTester tester) async {
     await pumpLibrary(tester);
     final Finder capsule = find.byKey(

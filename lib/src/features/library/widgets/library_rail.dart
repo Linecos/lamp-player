@@ -1,4 +1,9 @@
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/physics.dart';
 
 import '../../../common/lamp_icons.dart';
 import '../../../common/scroll/smooth_scroll.dart';
@@ -84,16 +89,130 @@ class LibraryRail extends StatefulWidget {
   State<LibraryRail> createState() => _LibraryRailState();
 }
 
-class _LibraryRailState extends State<LibraryRail> {
+class _LibraryRailState extends State<LibraryRail>
+    with SingleTickerProviderStateMixin {
   /// 标签是否还挂在树上。
   ///
   /// 收起时保留到动画结束，好让文字跟着宽度一起淡出；动画走完再摘掉，
   /// 读屏与测试都不该在收起状态下找到「音乐」这类文字。展开时立刻挂回。
   late bool _showLabels = widget.expanded;
 
+  /// 指示器停在滚动内容里的哪个 y（像素）与它的速度（px/s）
+  double _indicatorPos = 0;
+  double _indicatorVel = 0;
+  double _indicatorTarget = 0;
+
+  /// 位置走通知器：每帧只重建胶囊那一层，条目不用跟着重建
+  final ValueNotifier<double> _indicatorPosNotifier = ValueNotifier<double>(0);
+
+  Ticker? _ticker;
+  Duration _lastTick = Duration.zero;
+
+  /// 这一趟用的弹簧（按起点到目标的距离挑，见 [_springFor]）
+  SpringDescription _spring = _indicatorSpring;
+
+  /// 单帧最多推进 32ms（两帧的量）。
+  ///
+  /// 这一条是整个动画不「瞬间到达」的关键：弹簧原来是交给
+  /// `AnimationController.animateWith` 按**帧时间戳**推进的，切分区那一帧主线程
+  /// 要建整屏子树、还要同步查库，一卡就是几十上百毫秒，下一帧的 elapsed 整段
+  /// 跳过去 —— 胶囊直接窜到终点再弹回来，看着就是「顿一下 + 瞬间到达 + 回弹」。
+  /// 自己积时间、把单帧步长截断，卡顿之后动画只是慢半拍，位置始终连续。
+  static const Duration _maxSpringStep = Duration(milliseconds: 32);
+
+  /// 弹簧按这两个容差算「停住了」
+  static const Tolerance _springTolerance = Tolerance(
+    velocity: 40,
+    distance: 0.5,
+  );
+
+  /// 这次分区变化是不是用户点的胶囊。
+  ///
+  /// 会话恢复也会改 `section`（一启动就落到上次那个分区），那不是「切换」，
+  /// 让胶囊从「音乐」那格弹下来纯属多此一举——所以只有用户点的那一下才弹，
+  /// 其它来源直接就位。
+  bool _pickedByUser = false;
+
+  /// 选中项在八项里的下标：指示器按它算落点
+  int get _selectedIndex {
+    final int index = LibrarySection.values.indexOf(widget.section);
+    return index < 0 ? 0 : index;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _indicatorPos = _selectedIndex * _itemPitch;
+    _indicatorTarget = _indicatorPos;
+    _indicatorPosNotifier.value = _indicatorPos;
+    _ticker = createTicker(_onSpringTick);
+  }
+
+  /// 每帧把弹簧往前推一小步：位置与速度都从上一帧接着算。
+  void _onSpringTick(Duration elapsed) {
+    final double dt = (elapsed - _lastTick).inMicroseconds / 1e6;
+    _lastTick = elapsed;
+    if (dt <= 0) {
+      return;
+    }
+    final double step = math.min(
+      dt,
+      _maxSpringStep.inMicroseconds / Duration.microsecondsPerSecond,
+    );
+    final SpringSimulation sim = SpringSimulation(
+      _spring,
+      _indicatorPos,
+      _indicatorTarget,
+      _indicatorVel,
+      tolerance: _springTolerance,
+    );
+    _indicatorPos = sim.x(step);
+    _indicatorVel = sim.dx(step);
+    if ((_indicatorPos - _indicatorTarget).abs() < _springTolerance.distance &&
+        _indicatorVel.abs() < _springTolerance.velocity) {
+      // 收尾对齐到整格：弹簧还差零点几像素就算停，别让胶囊永远偏那一点
+      _indicatorPos = _indicatorTarget;
+      _indicatorVel = 0;
+      _ticker?.stop();
+    }
+    _indicatorPosNotifier.value = _indicatorPos;
+  }
+
+  /// 弹到 [target]（滚动内容坐标）
+  void _springTo(double target) {
+    _spring = _springFor((target - _indicatorPos).abs());
+    _indicatorTarget = target;
+    if (_ticker?.isActive ?? false) {
+      // 半路改目标：速度与位置都留着，弹簧直接从当前状态拐过去
+      return;
+    }
+    _lastTick = Duration.zero;
+    _ticker?.start();
+  }
+
+  /// 直接就位（会话恢复、外部改分区）：不弹
+  void _snapTo(double target) {
+    _ticker?.stop();
+    _indicatorVel = 0;
+    _indicatorTarget = target;
+    _indicatorPos = target;
+    _indicatorPosNotifier.value = target;
+  }
+
   @override
   void didUpdateWidget(covariant LibraryRail oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final bool picked = _pickedByUser;
+    _pickedByUser = false;
+    if (widget.section != oldWidget.section) {
+      if (picked) {
+        // 起点取「现在在哪」而不是上一项的静态位置：连点几下时胶囊从半路
+        // 接着弹过去，不会先跳回去再走
+        _springTo(_selectedIndex * _itemPitch);
+      } else {
+        _snapTo(_selectedIndex * _itemPitch);
+      }
+    }
     if (widget.expanded == oldWidget.expanded) {
       return;
     }
@@ -106,6 +225,13 @@ class _LibraryRailState extends State<LibraryRail> {
         setState(() => _showLabels = false);
       }
     });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.dispose();
+    _indicatorPosNotifier.dispose();
+    super.dispose();
   }
 
   @override
@@ -155,26 +281,69 @@ class _LibraryRailState extends State<LibraryRail> {
                   ),
                   child: SmoothScroll(
                     builder:
-                        (BuildContext context, ScrollController controller) =>
-                            ListView(
-                              controller: controller,
-                              padding: EdgeInsets.zero,
-                              children: <Widget>[
-                                for (final LibrarySection item
-                                    in LibrarySection.values)
-                                  // 间距固定：条目位置在整段动画里不动，才不会抖
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 2),
-                                    child: _RailItem(
-                                      section: item,
-                                      expanded: widget.expanded,
-                                      showLabel: _showLabels,
-                                      selected: item == widget.section,
-                                      onTap: () => widget.onSelect(item),
+                        (
+                          BuildContext context,
+                          ScrollController controller,
+                        ) => SingleChildScrollView(
+                          controller: controller,
+                          // 不裁剪：胶囊冲过头 / 拉伸时会有几像素画到内容区外面，
+                          // 默认的 Clip.hardEdge 正好把那一小块切掉（像被削了角）
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: <Widget>[
+                              // 选中态的背景是一块会**走**的胶囊：条目高度与
+                              // 间距固定，落点按序号就能算出来，切分区时它从
+                              // 旧条目弹到新条目，不再是一块熄、一块亮的硬切。
+                              // 排在条目之前：ink 与图标都盖在它上面
+                              AnimatedBuilder(
+                                key: const ValueKey<String>('rail-indicator'),
+                                animation: _indicatorPosNotifier,
+                                builder: (BuildContext context, Widget? child) {
+                                  // 动得越快拉得越长，停住收回 56：
+                                  // 沿运动方向的那点惯性，是「灵」的来源
+                                  final double speed = _indicatorVel.abs();
+                                  final double stretch = speed < 40
+                                      ? 0
+                                      : (speed * _stretchPerSpeed).clamp(
+                                          0,
+                                          _maxStretch,
+                                        );
+                                  return Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    top: _indicatorPos - stretch / 2,
+                                    height: _itemHeight + stretch,
+                                    child: child!,
+                                  );
+                                },
+                                child: const _RailIndicator(),
+                              ),
+                              Column(
+                                children: <Widget>[
+                                  for (final LibrarySection item
+                                      in LibrarySection.values)
+                                    // 间距固定：条目位置在整段动画里不动，
+                                    // 指示器的上沿才算得准
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: _itemGap,
+                                      ),
+                                      child: _RailItem(
+                                        section: item,
+                                        expanded: widget.expanded,
+                                        showLabel: _showLabels,
+                                        selected: item == widget.section,
+                                        onTap: () {
+                                          _pickedByUser = true;
+                                          widget.onSelect(item);
+                                        },
+                                      ),
                                     ),
-                                  ),
-                              ],
-                            ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
                   ),
                 ),
               ),
@@ -213,7 +382,90 @@ class _LibraryRailState extends State<LibraryRail> {
   }
 }
 
-class _RailItem extends StatelessWidget {
+/// 导航项的占位高度与条目间距。
+///
+/// 指示器按这两个值算上沿（见 [_LibraryRailState._selectedIndex]），条目与
+/// 指示器必须读同一份，改一处就够。
+const double _itemHeight = 56;
+const double _itemGap = 2;
+const double _itemPitch = _itemHeight + _itemGap;
+
+/// 指示器滑动的弹簧：M3 Expressive 的 `spatial-fast` 参数（阻尼 0.6 / 刚度 800）。
+///
+/// 取自 `androidx.compose.material3.MotionScheme` 的 expressive 方案 —— 约 360ms
+/// 落定，落点会冲过头一点再收回来。这一档是「小而频繁的位移」用的，正合导航
+/// 切换；slow / default（0.8 / 200 / 380）更适合整页转场那种大位移。
+///
+/// 位置动效一律走弹簧、不走固定曲线：弹簧中途被打断时是从当前速度和位置
+/// 接着走，固定曲线只能重新计时。
+const _indicatorSpring = SpringDescription(
+  mass: 1,
+  stiffness: 800,
+  damping: 33,
+);
+
+/// 过冲的像素目标：3~8px（见 [_springFor]）
+///
+/// 上限压到 8：再大胶囊就会顶出列表内容区，在首尾两项上看着像被削掉一角。
+const double _minOvershoot = 3;
+const double _maxOvershoot = 8;
+
+/// 按距离挑阻尼比，让**冲过头的像素数**保持在 4~10px。
+///
+/// 弹簧的过冲**比例**只由阻尼比决定，与距离无关：官方 0.6 那档是约 10%，
+/// 相邻两格 58px 冲 5px 恰到好处，从「音乐」一路弹到「设置」406px 就是 38px——
+/// 冲过一整个条目，看着像在甩，还会压到下一项上。所以这里按距离反解阻尼比：
+/// 过冲像素钉在 4~10px 之间，短距离还留得住弹跳，长距离不会脱缰。
+///
+/// 反解用的就是包络 `exp(-πζ/√(1-ζ²)) = f`（f 为过冲比例）。
+SpringDescription _springFor(double distance) {
+  if (distance <= 1) {
+    return _indicatorSpring;
+  }
+  final double overshoot = (distance * 0.10).clamp(
+    _minOvershoot,
+    _maxOvershoot,
+  );
+  final double f = overshoot / distance;
+  final double l = -math.log(f) / math.pi;
+  final double ratio = l / math.sqrt(1 + l * l);
+  return SpringDescription.withDampingRatio(
+    mass: 1,
+    stiffness: 800,
+    // 0.5 以下几乎等于永动，0.95 以上就完全没弹性了
+    ratio: ratio.clamp(0.5, 0.95),
+  );
+}
+
+/// 速度换算成拉伸的系数：1px/s 拉 0.012px，最多 12px。
+///
+/// 移动时沿运动方向拉长、停住收回 56 高，是 Expressive 里「东西有惯性」的
+/// 那点暗示；离手太快反而不像在做界面。
+const double _stretchPerSpeed = 0.007;
+const double _maxStretch = 8;
+
+/// 选中态的背景：一块跟着选中项走的胶囊。
+///
+/// 以前是每个条目各自一块 `Material`（选中涂 secondaryContainer、其余透明），
+/// 切分区只能「一块熄、一块亮」。抽到条目下面之后它能在两项之间移动，
+/// 切换方向一眼看得出来。
+class _RailIndicator extends StatelessWidget {
+  const _RailIndicator();
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.secondaryContainer,
+        // 半径取高度的一半：展开时是两端半圆的胶囊；收起后可用宽度也是 56，
+        // 正好变成一个正圆
+        borderRadius: BorderRadius.circular(_itemHeight / 2),
+      ),
+    );
+  }
+}
+
+class _RailItem extends StatefulWidget {
   const _RailItem({
     required this.section,
     required this.expanded,
@@ -229,19 +481,32 @@ class _RailItem extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  State<_RailItem> createState() => _RailItemState();
+}
+
+class _RailItemState extends State<_RailItem> {
+  /// 鼠标是否停在这一项上
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
-    final Color foreground = selected
+    final LibrarySection section = widget.section;
+    final bool selected = widget.selected;
+
+    // **悬停不铺底色**。原来的悬停高亮是一块和选中态同形状的胶囊：两枚叠在
+    // 一起既碍眼，又因为条目在树里排在指示器之后、画在它上面，把飞过去的
+    // 弹簧整个遮住。改成「图标与文字提亮一档」，全屏就只剩一枚胶囊。
+    final Color base = selected
         ? scheme.onSecondaryContainer
         : scheme.onSurfaceVariant;
+    final Color lit = selected ? base : scheme.onSurface;
 
-    // 占位高度固定 56、背景（胶囊）只在里面垂直居中：
-    // · 位置不动 → 收起过程中七个条目不会上下挪（那就是「抖」）
-    // · 背景可以矮下来 → 收起时 48×48 是正圆，展开时才是 56 高的扁胶囊。
-    //   若让背景撑满整个占位高度，折叠宽度下会变成 48×56 的竖椭圆。
+    // 占位高度固定 56：位置不动，收起过程中八个条目不会上下挪（那就是「抖」），
+    // 指示器按同一份高度算上沿也才准。
     final Widget item = SizedBox(
-      height: 56,
+      height: _itemHeight,
       child: Center(
         // Center 给的是松约束，这里摊开撑满可用宽，否则 Material 会缩到
         // OverflowBox 的固有宽度（220）而溢出条目
@@ -249,60 +514,86 @@ class _RailItem extends StatelessWidget {
           width: double.infinity,
           child: Material(
             key: ValueKey<String>('rail-capsule-${section.name}'),
-            color: selected ? scheme.secondaryContainer : Colors.transparent,
+            // 底色由条目下面那块会走的指示器负责（见 [_RailIndicator]）：
+            // 这里只留一层透明的 Material 托住 ink，并把水道裁成胶囊形状
+            color: Colors.transparent,
             shape: const StadiumBorder(),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              onTap: onTap,
-              hoverColor: scheme.onSurface.withValues(alpha: 0.08),
-              child: Container(
-                // 高度两态一致：展开 56 高的胶囊、收起 56×56 的正圆，
-                // 两端半圆半径都是 28，形状才对得上。左内边距 16 与外面
-                // 那层 8 相加是 24，图标始终停在 x=36，这一层不需要动画
-                height: 56,
-                padding: const EdgeInsets.only(
-                  left: Spacing.md,
-                  right: Spacing.sm,
-                ),
-                // 内容按固有宽度布局、交给外层裁剪：动画中途容器比文字窄时，
-                // 若让 Row 去挤，Text 在极窄约束下会撑破布局并触发溢出断言。
-                // 用 OverflowBox 而不是 UnconstrainedBox：后者会自己报溢出。
-                child: ClipRect(
-                  child: OverflowBox(
-                    alignment: Alignment.centerLeft,
-                    minWidth: 0,
-                    maxWidth: LibraryRail.expandedWidth,
-                    minHeight: 0,
-                    maxHeight: 56,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        // 与其它分区图标同尺寸 24；图片字形即时切换，不做过渡
-                        Icon(
-                          selected ? section.selectedIcon : section.icon,
-                          size: 24,
-                          color: foreground,
-                        ),
-                        if (showLabel) ...<Widget>[
-                          const SizedBox(width: Spacing.xs),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 164),
-                            child: AnimatedOpacity(
-                              opacity: expanded ? 1 : 0,
-                              duration: LibraryRail.animationDuration,
-                              curve: Curves.easeInOutCubic,
-                              child: Text(
-                                section.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.clip,
-                                style: theme.textTheme.labelLarge?.copyWith(
-                                  color: foreground,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
+              onTap: widget.onTap,
+              // 状态层一律不画：它的形状就是一整枚胶囊，和选中态那枚同一副
+              // 轮廓，叠上去只会打架；水波纹也一并关掉，点下去由胶囊自己动
+              hoverColor: Colors.transparent,
+              highlightColor: Colors.transparent,
+              splashFactory: NoSplash.splashFactory,
+              child: MouseRegion(
+                onEnter: (PointerEnterEvent _) =>
+                    setState(() => _hovered = true),
+                onExit: (PointerExitEvent _) =>
+                    setState(() => _hovered = false),
+                child: Container(
+                  // 高度两态一致：展开 56 高的胶囊、收起 56×56 的正圆，
+                  // 两端半圆半径都是 28，形状才对得上。左内边距 16 与外面
+                  // 那层 8 相加是 24，图标始终停在 x=36，这一层不需要动画
+                  height: _itemHeight,
+                  padding: const EdgeInsets.only(
+                    left: Spacing.md,
+                    right: Spacing.sm,
+                  ),
+                  // 内容按固有宽度布局、交给外层裁剪：动画中途容器比文字窄时，
+                  // 若让 Row 去挤，Text 在极窄约束下会撑破布局并触发溢出断言。
+                  // 用 OverflowBox 而不是 UnconstrainedBox：后者会自己报溢出。
+                  child: ClipRect(
+                    child: OverflowBox(
+                      alignment: Alignment.centerLeft,
+                      minWidth: 0,
+                      maxWidth: LibraryRail.expandedWidth,
+                      minHeight: 0,
+                      maxHeight: _itemHeight,
+                      child: TweenAnimationBuilder<double>(
+                        // 悬停提亮做成 120ms 过渡，不是硬切
+                        tween: Tween<double>(begin: 0, end: _hovered ? 1 : 0),
+                        duration: const Duration(milliseconds: 120),
+                        curve: Curves.easeOut,
+                        builder:
+                            (BuildContext context, double t, Widget? child) {
+                              final Color foreground =
+                                  Color.lerp(base, lit, t) ?? base;
+                              return Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  // 与其它分区图标同尺寸 24；字形即时切换，不做过渡
+                                  Icon(
+                                    selected
+                                        ? section.selectedIcon
+                                        : section.icon,
+                                    size: 24,
+                                    color: foreground,
+                                  ),
+                                  if (widget.showLabel) ...<Widget>[
+                                    const SizedBox(width: Spacing.xs),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 164,
+                                      ),
+                                      child: AnimatedOpacity(
+                                        opacity: widget.expanded ? 1 : 0,
+                                        duration: LibraryRail.animationDuration,
+                                        curve: Curves.easeInOutCubic,
+                                        child: Text(
+                                          section.label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.clip,
+                                          style: theme.textTheme.labelLarge
+                                              ?.copyWith(color: foreground),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              );
+                            },
+                      ),
                     ),
                   ),
                 ),
@@ -318,7 +609,9 @@ class _RailItem extends StatelessWidget {
       selected: selected,
       label: section.label,
       // 完全收起后只剩图标，用悬停提示补足名称。
-      child: expanded ? item : Tooltip(message: section.label, child: item),
+      child: widget.expanded
+          ? item
+          : Tooltip(message: section.label, child: item),
     );
   }
 }
