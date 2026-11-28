@@ -72,17 +72,78 @@ extension _PlaylistsSection on _LibraryPageState {
     }
   }
 
-  Future<void> _openPlaylist(Playlist playlist) async {
+  Future<void> _openPlaylist(
+    Playlist playlist,
+    Rect coverRect,
+    Rect? viewport,
+  ) async {
     final int id = playlist.id.toInt();
+    final String? coverPath = _playlistCover(playlist);
     _clearSearch();
     _clearSelection();
-    _update(() {
+    void apply() {
       _selectedPlaylistId = id;
       _playlistTracks = const <Track>[];
       _playlistTracksLoading = true;
       _playlistTracksError = null;
-    });
+    }
+
+    // 没有封面（回退到歌单图标）就没什么可飞的
+    if (coverPath == null || coverPath.isEmpty) {
+      _update(apply);
+    } else {
+      final String tag = playlistCoverTag(id);
+      // 记下起飞点：返回时要按它飞回卡片（见 [_flyCoverBack]）
+      _coverOrigins[tag] = coverRect;
+      _coverViewports[tag] = viewport;
+      _flyCoverInto(
+        tag: tag,
+        from: coverRect,
+        clip: viewport,
+        targetKey: _playlistDetailCoverKey,
+        // 卡片上是 24 圆角的小图，详情头部是 40 圆角的大图
+        fromRadius: Radii.md,
+        toRadius: Radii.xl,
+        buildCover: (double size, double radius, double decodeScale) =>
+            AlbumCover(
+              path: coverPath,
+              size: size,
+              radius: radius,
+              decodeScale: decodeScale,
+            ),
+        apply: apply,
+      );
+    }
     await _loadPlaylistTracks(id);
+  }
+
+  /// 从详情退回列表：封面按原路飞回卡片。
+  void _closePlaylistDetail() {
+    final Playlist? playlist = _selectedPlaylist;
+    if (playlist == null) {
+      _update(() => _selectedPlaylistId = null);
+      return;
+    }
+    final String? coverPath = _playlistCover(playlist);
+    _clearSelection();
+    if (coverPath == null || coverPath.isEmpty) {
+      _update(() => _selectedPlaylistId = null);
+      return;
+    }
+    _flyCoverBack(
+      tag: playlistCoverTag(playlist.id.toInt()),
+      detailKey: _playlistDetailCoverKey,
+      fromRadius: Radii.xl,
+      toRadius: Radii.md,
+      buildCover: (double size, double radius, double decodeScale) =>
+          AlbumCover(
+            path: coverPath,
+            size: size,
+            radius: radius,
+            decodeScale: decodeScale,
+          ),
+      leave: () => _selectedPlaylistId = null,
+    );
   }
 
   String? _validatePlaylistName(String name, {int? exceptId}) {
@@ -555,7 +616,9 @@ extension _PlaylistsSection on _LibraryPageState {
       storageKey: const PageStorageKey<String>('grid:playlists'),
       // 列表与详情共用同一份取值：自定义封面优先
       coverPathOf: _playlistCover,
-      onOpen: (Playlist playlist) => unawaited(_openPlaylist(playlist)),
+      flyingTag: _coverFlightTag,
+      onOpen: (Playlist playlist, Rect coverRect, Rect? viewport) =>
+          unawaited(_openPlaylist(playlist, coverRect, viewport)),
       onAction: (Playlist playlist, PlaylistAction action) {
         switch (action) {
           case PlaylistAction.rename:
@@ -631,13 +694,7 @@ extension _PlaylistsSection on _LibraryPageState {
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                _DetailBar(
-                  label: '歌单',
-                  onBack: () {
-                    _clearSelection();
-                    _update(() => _selectedPlaylistId = null);
-                  },
-                ),
+                _DetailBar(label: '歌单', onBack: _closePlaylistDetail),
                 Padding(
                   padding: const EdgeInsets.only(
                     left: _detailHeaderInset,
@@ -655,10 +712,16 @@ extension _PlaylistsSection on _LibraryPageState {
                         onTap: () =>
                             unawaited(_openCoverEditorFor(playlist: playlist)),
                         child: coverPath != null && coverPath.isNotEmpty
-                            ? AlbumCover(
-                                path: coverPath,
-                                size: detailCoverSize,
-                                radius: Radii.xl,
+                            ? CoverFlightTarget(
+                                key: _playlistDetailCoverKey,
+                                hidden:
+                                    _coverFlightTag ==
+                                    playlistCoverTag(playlist.id.toInt()),
+                                child: AlbumCover(
+                                  path: coverPath,
+                                  size: detailCoverSize,
+                                  radius: Radii.xl,
+                                ),
                               )
                             : Container(
                                 width: detailCoverSize,

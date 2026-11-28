@@ -3,6 +3,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import '../../../common/scroll/smooth_scroll.dart';
 import '../../../common/widgets/album_cover.dart';
+import 'cover_flight.dart';
 import '../../../rust/api/model.dart';
 import '../../player/player_bar.dart';
 import '../../../theme/tokens.dart';
@@ -19,10 +20,13 @@ class PlaylistGridView extends StatelessWidget {
     required this.onAction,
     this.storageKey,
     this.coverPathOf,
+    this.flyingTag,
   });
 
   final List<Playlist> playlists;
-  final ValueChanged<Playlist> onOpen;
+
+  /// 点开歌单时把封面矩形一起带出去：详情头部按它当飞行起点
+  final void Function(Playlist playlist, Rect coverRect, Rect? viewport) onOpen;
   final void Function(Playlist playlist, PlaylistAction action) onAction;
   final Key? storageKey;
 
@@ -31,6 +35,9 @@ class PlaylistGridView extends StatelessWidget {
   /// 歌单自己的 `coverPath` 是「最新加入那首歌」的封面，不含用户自定义的
   /// 那张；这条回调让列表与详情用同一套取值逻辑。为空时退回 `coverPath`。
   final String? Function(Playlist playlist)? coverPathOf;
+
+  /// 正在飞的那张封面（见 [playlistCoverTag]）：对应的卡片先把自己藏起来
+  final Object? flyingTag;
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +64,9 @@ class PlaylistGridView extends StatelessWidget {
               return _PlaylistCard(
                 playlist: playlist,
                 coverPath: coverPathOf?.call(playlist) ?? playlist.coverPath,
-                onOpen: () => onOpen(playlist),
+                hidden: flyingTag == playlistCoverTag(playlist.id.toInt()),
+                onOpen: (Rect coverRect, Rect? viewport) =>
+                    onOpen(playlist, coverRect, viewport),
                 onAction: (PlaylistAction action) => onAction(playlist, action),
               );
             },
@@ -66,24 +75,40 @@ class PlaylistGridView extends StatelessWidget {
   }
 }
 
-class _PlaylistCard extends StatelessWidget {
+class _PlaylistCard extends StatefulWidget {
   const _PlaylistCard({
     required this.playlist,
     required this.coverPath,
+    required this.hidden,
     required this.onOpen,
     required this.onAction,
   });
 
   final Playlist playlist;
   final String? coverPath;
-  final VoidCallback onOpen;
+
+  /// 这张的封面正在飞行中：先让位给飞行层
+  final bool hidden;
+  final void Function(Rect coverRect, Rect? viewport) onOpen;
   final ValueChanged<PlaylistAction> onAction;
+
+  @override
+  State<_PlaylistCard> createState() => _PlaylistCardState();
+}
+
+class _PlaylistCardState extends State<_PlaylistCard> {
+  /// 封面：点开时按它量出飞行动画的起点
+  ///
+  /// 放 State 里：放在 widget 字段上的话每次 rebuild 都换一个 key，整棵封面
+  /// 子树连同图片订阅一起重建。
+  final GlobalKey _coverKey = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
-    final String? coverPath = this.coverPath;
+    final String? coverPath = widget.coverPath;
+    final Playlist playlist = widget.playlist;
 
     return Material(
       color: scheme.surface,
@@ -93,7 +118,10 @@ class _PlaylistCard extends StatelessWidget {
         side: BorderSide(color: scheme.outlineVariant),
       ),
       child: InkWell(
-        onTap: onOpen,
+        onTap: () => widget.onOpen(
+          rectOfKey(_coverKey) ?? Rect.zero,
+          scrollViewportOf(context),
+        ),
         hoverColor: scheme.surfaceContainerHigh,
         child: Padding(
           // 卡片外框是 Radii.xl（40），左内边距跟着放大到 16：外圆角越大，
@@ -109,7 +137,15 @@ class _PlaylistCard extends StatelessWidget {
               // 歌单自己没有封面图：拿最新加入那首歌的（由仓储一次查出来），
               // 一首都没封面时才退回歌单图标
               if (coverPath != null && coverPath.isNotEmpty)
-                AlbumCover(path: coverPath, size: 56, radius: Radii.md)
+                CoverFlightTarget(
+                  key: _coverKey,
+                  hidden: widget.hidden,
+                  child: AlbumCover(
+                    path: coverPath,
+                    size: 56,
+                    radius: Radii.md,
+                  ),
+                )
               else
                 Container(
                   width: 56,
@@ -154,7 +190,7 @@ class _PlaylistCard extends StatelessWidget {
               IconButton(
                 key: ValueKey<String>('playlist-rename-${playlist.name}'),
                 tooltip: '重命名歌单',
-                onPressed: () => onAction(PlaylistAction.rename),
+                onPressed: () => widget.onAction(PlaylistAction.rename),
                 icon: Icon(
                   Icons.edit_outlined,
                   size: 20,
@@ -164,7 +200,7 @@ class _PlaylistCard extends StatelessWidget {
               IconButton(
                 key: ValueKey<String>('playlist-delete-${playlist.name}'),
                 tooltip: '删除歌单',
-                onPressed: () => onAction(PlaylistAction.delete),
+                onPressed: () => widget.onAction(PlaylistAction.delete),
                 icon: Icon(
                   Icons.delete_outline,
                   size: 20,

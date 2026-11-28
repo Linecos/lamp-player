@@ -350,6 +350,49 @@ void main() {
     );
   });
 
+  testWidgets('点开歌单时封面从卡片飞进详情，返回时飞回去', (WidgetTester tester) async {
+    await pumpLibrary(
+      tester,
+      tracks: <Track>[
+        sampleTrack(
+          title: '夜航',
+          path: '/music/夜航.mp3',
+          coverPath: '/covers/a.jpg',
+        ),
+      ],
+      seed: (FakeLibraryRepository repo) async {
+        final Playlist playlist = await repo.createPlaylist('晨间');
+        await repo.addTrackToPlaylist(playlist.id.toInt(), '/music/夜航.mp3');
+      },
+    );
+    await openPlaylists(tester);
+
+    final Finder flight = find.byKey(const ValueKey<String>('cover-flight'));
+
+    await tester.tap(find.text('晨间'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(flight, findsOneWidget, reason: '点开歌单要有封面飞行的那一层');
+
+    await tester.pumpAndSettle();
+    expect(flight, findsNothing);
+    expect(
+      tester.widget<CoverFlightTarget>(find.byType(CoverFlightTarget)).hidden,
+      isFalse,
+      reason: '落地后详情头部那张要显示出来',
+    );
+
+    // 返回：封面按原路飞回列表卡片
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(flight, findsOneWidget, reason: '返回时也要飞回去');
+
+    await tester.pumpAndSettle();
+    expect(flight, findsNothing);
+    expect(find.text('晨间'), findsOneWidget, reason: '回到歌单列表');
+  });
+
   testWidgets('封面飞行的终点跟着详情上浮，落地不跳', (WidgetTester tester) async {
     await pumpLibrary(
       tester,

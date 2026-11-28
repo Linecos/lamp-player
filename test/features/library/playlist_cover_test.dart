@@ -24,7 +24,7 @@ void main() {
         home: Scaffold(
           body: PlaylistGridView(
             playlists: <Playlist>[playlist(coverPath: '/auto.jpg')],
-            onOpen: (Playlist _) {},
+            onOpen: (Playlist _, Rect _, Rect? _) {},
             onAction: (Playlist _, PlaylistAction _) {},
             coverPathOf: coverPathOf,
           ),

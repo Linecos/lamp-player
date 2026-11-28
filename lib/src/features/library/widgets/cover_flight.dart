@@ -52,6 +52,9 @@ String artistCoverTag(String name) => 'artist:$name';
 
 String albumCoverTag(String key) => 'album:$key';
 
+/// 歌单卡片与歌单详情头部共用的飞行标识
+String playlistCoverTag(int id) => 'playlist:$id';
+
 /// 专辑卡片封面的圆角：跟卡片外框同心。
 ///
 /// 卡片外框是 [Radii.xl](40)，封面在里面还收了一圈 [Spacing.md](16) 的内边距，

@@ -562,6 +562,7 @@ class _LibraryPageState extends State<LibraryPage>
   /// 详情头部封面的位置，也就是飞行的终点
   final GlobalKey _artistDetailCoverKey = GlobalKey();
   final GlobalKey _albumDetailCoverKey = GlobalKey();
+  final GlobalKey _playlistDetailCoverKey = GlobalKey();
 
   /// 播放岛：飞行层要按它的真实矩形挖洞（宽度封顶居中、底边还留了外边距）
   final GlobalKey _playerBarKey = GlobalKey();
@@ -2549,8 +2550,8 @@ class _LibraryPageState extends State<LibraryPage>
       return true;
     }
     if (_selectedPlaylistId != null) {
-      _clearSelection();
-      _update(() => _selectedPlaylistId = null);
+      // 与返回按钮同一条路：封面要飞回列表卡片
+      _closePlaylistDetail();
       return true;
     }
     if (_selectedArtist != null) {
