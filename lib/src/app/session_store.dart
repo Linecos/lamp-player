@@ -36,6 +36,7 @@ class SessionSnapshot {
     this.manualSort,
     this.manualAscending = true,
     this.favoriteOrder = const <String>[],
+    this.musicOrder = const <String>[],
     this.coverBackfillAttempted = false,
     this.exclusiveOutput = false,
     this.eqEnabled = false,
@@ -104,8 +105,10 @@ class SessionSnapshot {
 
   final bool railExpanded;
 
-  /// 曲库列表的排序方式；重启后沿用上次选择
-  final LibrarySort sort;
+  /// 曲库列表的排序方式；重启后沿用上次选择。
+  ///
+  /// `null` = 自定义（手动拖出来的顺序），与歌单 / 收藏同一种表达。
+  final LibrarySort? sort;
 
   /// 排序方向：true = 升序
   final bool sortAscending;
@@ -124,6 +127,9 @@ class SessionSnapshot {
 
   /// 收藏的自定义顺序（路径列表）；空 = 还没拖过，按收藏先后
   final List<String> favoriteOrder;
+
+  /// 曲库的自定义顺序（路径列表）；空 = 还没拖过
+  final List<String> musicOrder;
 
   /// 是否已经尝试过「升级后自动补扫封面」。
   ///
@@ -338,6 +344,7 @@ class PrefsSessionStore implements SessionStore {
   static const String manualSortKey = 'ui_manual_sort';
   static const String manualAscendingKey = 'ui_manual_ascending';
   static const String favoriteOrderKey = 'ui_favorite_order';
+  static const String musicOrderKey = 'ui_music_order';
   static const String flowBackgroundKey = 'ui_flow_background';
   static const String circularCoversKey = 'ui_circular_covers';
   static const String coverBackfillAttemptedKey = 'covers_backfill_attempted';
@@ -439,13 +446,14 @@ class PrefsSessionStore implements SessionStore {
           lyricSourceOrderFromIds(prefs.getStringList(lyricSourceOrderKey)),
         ),
         immersive: prefs.getBool(immersiveKey) ?? false,
-        sort: _parseSort(prefs.getString(sortKey)),
+        sort: _parseSongSort(prefs),
         sortAscending: prefs.getBool(sortAscendingKey) ?? true,
         detailSort: _parseSort(prefs.getString(detailSortKey)),
         detailAscending: prefs.getBool(detailAscendingKey) ?? true,
         manualSort: _parseListSort(prefs.getString(manualSortKey)),
         manualAscending: prefs.getBool(manualAscendingKey) ?? true,
         favoriteOrder: _parseStringList(prefs.getString(favoriteOrderKey)),
+        musicOrder: _parseStringList(prefs.getString(musicOrderKey)),
         coverBackfillAttempted:
             prefs.getBool(coverBackfillAttemptedKey) ?? false,
         flowBackground: prefs.getBool(flowBackgroundKey) ?? true,
@@ -576,7 +584,7 @@ class PrefsSessionStore implements SessionStore {
       await prefs.setBool(lyricSpringKey, snapshot.lyricSpring);
       await prefs.setStringList(lyricSourceOrderKey, snapshot.lyricSourceOrder);
       await prefs.setBool(immersiveKey, snapshot.immersive);
-      await prefs.setString(sortKey, snapshot.sort.name);
+      await prefs.setString(sortKey, snapshot.sort?.name ?? '');
       await prefs.setBool(sortAscendingKey, snapshot.sortAscending);
       await prefs.setString(detailSortKey, snapshot.detailSort.name);
       await prefs.setBool(detailAscendingKey, snapshot.detailAscending);
@@ -586,6 +594,7 @@ class PrefsSessionStore implements SessionStore {
         favoriteOrderKey,
         jsonEncode(snapshot.favoriteOrder),
       );
+      await prefs.setString(musicOrderKey, jsonEncode(snapshot.musicOrder));
       await prefs.setBool(
         coverBackfillAttemptedKey,
         snapshot.coverBackfillAttempted,
@@ -647,6 +656,16 @@ class PrefsSessionStore implements SessionStore {
       }
     }
     return null;
+  }
+
+  /// 曲库列表的排序：**没存过**（首次启动）用默认排序，空串 = 自定义，
+  /// 未知值（老版本留下的脏数据）回退默认排序，别让曲库凭空换个顺序
+  static LibrarySort? _parseSongSort(SharedPreferences prefs) {
+    final String? name = prefs.getString(sortKey);
+    if (name == null) {
+      return LibrarySort.defaultSort;
+    }
+    return name.isEmpty ? null : _parseSort(name);
   }
 
   static LibrarySort _parseSort(String? name) {

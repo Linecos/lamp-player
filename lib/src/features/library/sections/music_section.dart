@@ -45,12 +45,10 @@ extension _MusicSection on _LibraryPageState {
             _SortButton(
               mode: _sort,
               ascending: _sortAscending,
-              // 歌曲页没有「原序」这一项，菜单不会给 null
-              onSelected: (LibrarySort? sort) {
-                if (sort != null) {
-                  _changeSort(sort);
-                }
-              },
+              // 和歌单 / 收藏一样多一项「自定义」：拖过行尾的六点抓手之后
+              // 顺序就归用户，排序按钮也跟着切到这一项
+              allowManual: true,
+              onSelected: _changeSort,
               onToggleDirection: _toggleSortDirection,
             ),
           ],
@@ -212,6 +210,30 @@ extension _MusicSection on _LibraryPageState {
       selectedPaths: _selectedPaths,
       onSelect: (Track track, {required bool toggle, required bool range}) =>
           _onTrackSelect(list, track, toggle: toggle, range: range),
+      // 搜索过滤时不给拖：这时候看到的是子集，拖出来的顺序没意义
+      onReorder: _query.isEmpty
+          ? (int from, int to) => _reorderMusic(list, from, to)
+          : null,
     );
+  }
+
+  /// 曲库拖动排序：拖完的这一列就是新的自定义顺序，并把排序切回「自定义」。
+  ///
+  /// 与收藏同一套做法：以**眼前这份列表**为基准覆盖，别往之前的自定义顺序里
+  /// 挪一格——按别的排序拖一下会先跳回旧顺序再动，等于白拖。
+  void _reorderMusic(List<Track> visible, int from, int to) {
+    if (from == to || from < 0 || from >= visible.length) {
+      return;
+    }
+    final List<Track> next = List<Track>.of(visible);
+    final int target = to.clamp(0, next.length - 1);
+    next.insert(target, next.removeAt(from));
+    _update(() {
+      _tracks = next;
+      _musicOrder = next.map((Track track) => track.path).toList();
+      // 拖过之后看到的就是自定义顺序，排序按钮也跟着变
+      _sort = null;
+    });
+    _saveSessionNow();
   }
 }

@@ -149,7 +149,12 @@ extension _SearchSection on _LibraryPageState {
       }
 
       _update(() {
-        _results = sortTracks(merged, _sort, ascending: _sortAscending);
+        // 自定义顺序是整库排好的表格，对搜索结果这个子集没有意义：
+        // 那边按相关度给顺序，不跟着重排
+        final LibrarySort? mode = _sort;
+        _results = mode == null
+            ? merged
+            : sortTracks(merged, mode, ascending: _sortAscending);
         _searchTruncated = truncated || merged.length > _searchLimit;
         _searching = false;
       });
@@ -185,21 +190,27 @@ extension _SearchSection on _LibraryPageState {
     });
   }
 
-  void _changeSort(LibrarySort sort) {
+  void _changeSort(LibrarySort? sort) {
     if (sort == _sort) {
       return;
     }
     _update(() {
       _sort = sort;
-      // 换排序方式时方向跟着这项的默认走：只有「最近添加」是新的在前
-      _sortAscending = sort.defaultAscending;
+      // 换排序方式时方向跟着这项的默认走：只有「最近添加」是新的在前。
+      // 选「自定义」时没有方向可言，把原来的方向留着，切回去还是那一头。
+      if (sort != null) {
+        _sortAscending = sort.defaultAscending;
+      }
       _resortTracks();
     });
     _saveSessionNow();
   }
 
-  /// 只翻方向，不动排序方式
+  /// 只翻方向，不动排序方式（自定义顺序没有方向）
   void _toggleSortDirection() {
+    if (_sort == null) {
+      return;
+    }
     _update(() {
       _sortAscending = !_sortAscending;
       _resortTracks();
@@ -209,10 +220,12 @@ extension _SearchSection on _LibraryPageState {
 
   /// 按当前排序方式与方向重排内存里的曲目（不重新读库）
   void _resortTracks() {
-    _tracks = sortTracks(_tracks, _sort, ascending: _sortAscending);
+    _tracks = _sortedTracks(_tracks);
+    // 搜索结果按相关度给顺序，自定义那套「整库排好的表格」对子集没有意义
     final List<Track>? results = _results;
-    if (results != null) {
-      _results = sortTracks(results, _sort, ascending: _sortAscending);
+    final LibrarySort? mode = _sort;
+    if (results != null && mode != null) {
+      _results = sortTracks(results, mode, ascending: _sortAscending);
     }
   }
 }

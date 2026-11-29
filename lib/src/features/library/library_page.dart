@@ -418,11 +418,17 @@ class _LibraryPageState extends State<LibraryPage>
   /// 侧栏展开 / 收起动画期间**保持旧值**：那 180ms 里内容区宽度每帧都在变，
   /// 跟着变就等于每帧把所有访问过的分区重排一遍（当年测到 20~30ms/帧）。
   double? _sectionRestWidth;
-  LibrarySort _sort = LibrarySort.defaultSort;
+
+  /// 曲库列表的排序方式；`null` = **自定义**（手动拖出来的顺序）。
+  ///
+  /// 与歌单 / 收藏用同一种表达：在任意排序下拖一次行尾的六点抓手，顺序就
+  /// 落成自定义，排序按钮也跟着变回这一项。
+  LibrarySort? _sort = LibrarySort.defaultSort;
 
   /// 当前排序方向：true = 升序（标题 A→Z、时长短→长），false = 降序。
   ///
   /// 「最近添加」切过来时默认降序（新的在前），见 [LibrarySort.defaultAscending]。
+  /// 自定义顺序下这个方向没有意义。
   bool _sortAscending = true;
 
   /// 专辑详情 / 艺术家详情的排序方式：默认标题 A→Z（这两处没有「自定义」，
@@ -443,6 +449,41 @@ class _LibraryPageState extends State<LibraryPage>
 
   /// 收藏的自定义顺序（路径列表）；空表示还没拖过，按收藏先后显示
   List<String> _favoriteOrder = const <String>[];
+
+  /// 曲库的自定义顺序（路径列表）；空表示还没拖过
+  List<String> _musicOrder = const <String>[];
+
+  /// 曲库按当前排序整理一份曲目；自定义（null）时按拖出来的顺序
+  List<Track> _sortedTracks(Iterable<Track> tracks) {
+    final LibrarySort? mode = _sort;
+    if (mode == null) {
+      return _applyMusicOrder(tracks);
+    }
+    return sortTracks(tracks, mode, ascending: _sortAscending);
+  }
+
+  /// 按自定义顺序铺开曲库：表里没有的（新扫描进来的）接在末尾。
+  ///
+  /// 收藏那边把新条目放**最前面**（收藏是「新的在前」），曲库反过来——新加
+  /// 的歌不该插到用户已经排好的表头上。
+  List<Track> _applyMusicOrder(Iterable<Track> tracks) {
+    final List<String> order = _musicOrder;
+    if (order.isEmpty) {
+      return List<Track>.of(tracks);
+    }
+    final Map<String, Track> byPath = <String, Track>{
+      for (final Track track in tracks) track.path: track,
+    };
+    final List<Track> ordered = <Track>[];
+    for (final String path in order) {
+      final Track? track = byPath.remove(path);
+      if (track != null) {
+        ordered.add(track);
+      }
+    }
+    ordered.addAll(byPath.values);
+    return ordered;
+  }
 
   /// 专辑 / 艺术家详情按当前排序整理一份曲目
   List<Track> _sortDetailTracks(List<Track> tracks) =>
@@ -1396,11 +1437,8 @@ class _LibraryPageState extends State<LibraryPage>
       _manualSort = snapshot.manualSort;
       _manualAscending = snapshot.manualAscending;
       _favoriteOrder = snapshot.favoriteOrder;
-      _tracks = sortTracks(
-        _tracks,
-        snapshot.sort,
-        ascending: snapshot.sortAscending,
-      );
+      _musicOrder = snapshot.musicOrder;
+      _tracks = _sortedTracks(_tracks);
       _coverBackfillAttempted = snapshot.coverBackfillAttempted;
       _exclusive = snapshot.exclusiveOutput;
       _eqEnabled = snapshot.eqEnabled;
@@ -1653,6 +1691,7 @@ class _LibraryPageState extends State<LibraryPage>
       manualSort: _manualSort,
       manualAscending: _manualAscending,
       favoriteOrder: _favoriteOrder,
+      musicOrder: _musicOrder,
       coverBackfillAttempted: _coverBackfillAttempted,
       exclusiveOutput: _exclusive,
       eqEnabled: _eqEnabled,

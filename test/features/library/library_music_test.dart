@@ -12,6 +12,7 @@ import 'package:lamp_player/src/features/library/library_revision.dart';
 import 'package:lamp_player/src/features/library/library_sort.dart';
 import 'package:lamp_player/src/features/player/player_bar.dart';
 import 'package:lamp_player/src/features/library/widgets/library_rail.dart';
+import 'package:lamp_player/src/features/library/widgets/track_list_view.dart';
 import 'package:lamp_player/src/rust/api/model.dart';
 
 import '../../support/fake_library.dart';
@@ -94,9 +95,18 @@ void main() {
     final Finder list = find.byKey(
       const PageStorageKey<String>('tracks:music'),
     );
+    // 音乐页现在带拖拽排序，列表是 ReorderableListView，不是 ListView；
+    // 位置一律从 Scrollable 读，免得绑死在具体实现上
+    double offset() => tester
+        .state<ScrollableState>(
+          find.descendant(of: list, matching: find.byType(Scrollable)).first,
+        )
+        .position
+        .pixels;
+
     await tester.drag(list, const Offset(0, -2400));
     await tester.pumpAndSettle();
-    final double before = tester.widget<ListView>(list).controller!.offset;
+    final double before = offset();
     expect(before, greaterThan(200), reason: '先滚到下面才有意义');
 
     // 长按播放键触发定位：先确认回调确实接上了，再验证手势
@@ -116,7 +126,7 @@ void main() {
     await press.up();
     await tester.pumpAndSettle();
 
-    final double after = tester.widget<ListView>(list).controller!.offset;
+    final double after = offset();
     expect(after, lessThan(before), reason: '长按应把列表滚回当前曲目');
     expect(after, lessThan(80), reason: '第一首在列表顶部');
   });
@@ -945,5 +955,122 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
+  });
+
+  testWidgets('音乐页可以拖成自定义顺序，并写回会话', (WidgetTester tester) async {
+    final FakeSessionStore session = FakeSessionStore();
+    await pumpLibrary(
+      tester,
+      tracks: <Track>[
+        sampleTrack(title: 'B 曲', path: '/music/b.mp3'),
+        sampleTrack(title: 'A 曲', path: '/music/a.mp3'),
+        sampleTrack(title: 'C 曲', path: '/music/c.mp3'),
+      ],
+      sessionStore: session,
+    );
+
+    double topOf(String title) => tester.getTopLeft(find.text(title)).dy;
+    final Finder sort = find.byKey(const ValueKey<String>('library-sort'));
+    final Finder label = find.byKey(
+      const ValueKey<String>('library-sort-label'),
+    );
+
+    // 默认按标题：A 在 B 前
+    expect(tester.widget<Text>(label).data, '标题');
+    expect(topOf('A 曲'), lessThan(topOf('B 曲')));
+
+    // 菜单里和歌单 / 收藏一样有「自定义」
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('library-sort-item-manual')),
+      findsOneWidget,
+      reason: '音乐页的排序菜单应当和歌单 / 收藏一样有「自定义」',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('library-sort-item-manual')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(label).data, '自定义');
+
+    // 拖：把最后一行拖到最前（标题序 A、B、C → C、A、B）
+    final TrackListView list = tester.widget<TrackListView>(
+      find.byWidgetPredicate(
+        (Widget w) =>
+            w is TrackListView &&
+            w.storageKey is PageStorageKey<String> &&
+            (w.storageKey! as PageStorageKey<String>).value == 'tracks:music',
+      ),
+    );
+    expect(list.onReorder, isNotNull, reason: '音乐页要有六点抓手');
+    list.onReorder!(2, 0);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<Text>(label).data, '自定义');
+    expect(session.snapshot.musicOrder, <String>[
+      '/music/c.mp3',
+      '/music/a.mp3',
+      '/music/b.mp3',
+    ], reason: '自定义顺序 = 当前列表拖完的结果');
+    expect(topOf('C 曲'), lessThan(topOf('A 曲')));
+  });
+
+  testWidgets('搜索时不给拖：那是子集，顺序没意义', (WidgetTester tester) async {
+    await pumpLibrary(
+      tester,
+      tracks: <Track>[
+        sampleTrack(title: '夜航', path: '/music/夜航.mp3'),
+        sampleTrack(title: '潮汐', path: '/music/潮汐.mp3'),
+      ],
+    );
+
+    TrackListView listView() => tester.widget<TrackListView>(
+      find.byWidgetPredicate(
+        (Widget w) =>
+            w is TrackListView &&
+            w.storageKey is PageStorageKey<String> &&
+            (w.storageKey! as PageStorageKey<String>).value == 'tracks:search',
+      ),
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('library-search-toggle')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '夜');
+    await tester.pumpAndSettle();
+
+    expect(listView().onReorder, isNull, reason: '搜索结果是子集，拖出来的顺序没意义');
+  });
+
+  testWidgets('启动时按会话里的自定义顺序铺开曲库', (WidgetTester tester) async {
+    final FakeSessionStore session = FakeSessionStore(
+      snapshot: const SessionSnapshot(
+        coverBackfillAttempted: true,
+        sort: null,
+        musicOrder: <String>['/music/c.mp3', '/music/a.mp3', '/music/b.mp3'],
+      ),
+    );
+    await pumpLibrary(
+      tester,
+      tracks: <Track>[
+        sampleTrack(title: 'A 曲', path: '/music/a.mp3'),
+        sampleTrack(title: 'B 曲', path: '/music/b.mp3'),
+        sampleTrack(title: 'C 曲', path: '/music/c.mp3'),
+      ],
+      sessionStore: session,
+    );
+
+    double topOf(String title) => tester.getTopLeft(find.text(title)).dy;
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('library-sort-label')),
+          )
+          .data,
+      '自定义',
+    );
+    expect(topOf('C 曲'), lessThan(topOf('A 曲')));
+    expect(topOf('A 曲'), lessThan(topOf('B 曲')));
   });
 }
