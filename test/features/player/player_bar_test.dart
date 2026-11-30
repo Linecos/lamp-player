@@ -886,6 +886,44 @@ void main() {
     expect(radius.topLeft.x, lessThanOrEqualTo(10), reason: '16 的角套在一行字上就成了胶囊');
   });
 
+  testWidgets('歌名与艺术家左缘对齐，字号跟曲库列表同档', (WidgetTester tester) async {
+    await _pumpBar(
+      tester,
+      track: sampleTrack(title: 'Biri-Biri', artist: 'YOASOBI'),
+      onOpenArtist: (Track track, String artist) {},
+    );
+
+    final Rect title = tester.getRect(find.text('Biri-Biri'));
+    final Rect artist = tester.getRect(find.text('YOASOBI'));
+    // 艺术家那圈悬停高亮自带 8 的内边距，块又要从歌名那一行的左缘起算，
+    // 所以两行的文字必须落在同一条竖线上
+    expect(artist.left, closeTo(title.left, 0.5), reason: '两行左对齐');
+
+    final TextTheme text = Theme.of(tester.element(find.text('Biri-Biri')))
+        .textTheme;
+    expect(
+      tester.widget<Text>(find.text('Biri-Biri')).style?.fontSize,
+      text.bodyLarge?.fontSize,
+      reason: '与列表标题同一档，不然从列表点到岛上字会明显缩水',
+    );
+    expect(
+      tester.widget<Text>(find.text('YOASOBI')).style?.fontSize,
+      text.bodyMedium?.fontSize,
+      reason: '与列表副标题同一档',
+    );
+  });
+
+  testWidgets('艺术家不可点时，两行仍然左对齐', (WidgetTester tester) async {
+    await _pumpBar(
+      tester,
+      track: sampleTrack(title: 'Biri-Biri', artist: 'YOASOBI'),
+    );
+
+    final Rect title = tester.getRect(find.text('Biri-Biri'));
+    final Rect artist = tester.getRect(find.text('YOASOBI'));
+    expect(artist.left, closeTo(title.left, 0.5));
+  });
+
   testWidgets('没有曲目时副标题只是文字，不给点', (WidgetTester tester) async {
     await _pumpBar(
       tester,

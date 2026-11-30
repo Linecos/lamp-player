@@ -463,13 +463,19 @@ class _PlayerBarLeft extends StatelessWidget {
       subtitle,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: Theme.of(context).textTheme.bodySmall
+      // 与曲库列表的副标题同一档（bodyMedium + onSurfaceVariant）：播放岛
+      // 原来用 bodySmall，比列表里小一号，两处并排看着不是一套字
+      style: Theme.of(context).textTheme.bodyMedium
           ?.copyWith(color: scheme.onSurfaceVariant),
     );
     final Track? current = track;
     final void Function(Track track, String artist)? open = onOpenArtist;
     if (current == null || open == null) {
-      return text;
+      // 不可点时也要补上同样的左内边距，否则和歌名差 8 个字宽
+      return Padding(
+        padding: const EdgeInsets.only(left: Spacing.xs, top: 2, bottom: 2),
+        child: text,
+      );
     }
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -535,20 +541,30 @@ class _PlayerBarLeft extends StatelessWidget {
       child: _TitleLink(
         onTap: current == null ? null : onOpenNowPlaying,
         builder: (BuildContext context, bool hovered) => Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: Spacing.xs,
-            vertical: Spacing.xs,
+          // 左内边距留在**歌名那一行**，不留在整块上：下面那行艺术家自带
+          // 8 的左右内边距（高亮框要比文字宽出一圈），整块再留 8 的话两行
+          // 的左缘会差 8，看着是副标题缩进了一格
+          padding: const EdgeInsets.fromLTRB(
+            0,
+            Spacing.xs,
+            Spacing.xs,
+            Spacing.xs,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(
-                current?.title ?? '尚未播放',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: hovered && current != null ? scheme.primary : null,
+              Padding(
+                padding: const EdgeInsets.only(left: Spacing.xs),
+                child: Text(
+                  current?.title ?? '尚未播放',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  // 与曲库列表的标题同一档：bodyLarge / titleSmall 差一号，
+                  // 从列表点到岛上会明显感觉字缩水
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    color: hovered && current != null ? scheme.primary : null,
+                  ),
                 ),
               ),
               const SizedBox(height: 2),
