@@ -622,6 +622,19 @@ class _LibraryPageState extends State<LibraryPage>
   final Map<String, Rect?> _coverViewports = <String, Rect?>{};
   String? _selectedAlbumKey;
 
+  /// 跨分区点进详情时的来源分区。
+  ///
+  /// 「在歌单里点某一首的专辑名」会切到专辑分区进那张专辑的详情，此时按返回
+  /// 该回到歌单、而不是专辑列表。手动点侧栏、或在分区内部自己点开的详情不
+  /// 记来源（为 null）。
+  LibrarySection? _detailReturnSection;
+
+  /// 退回来源时要还原的详情状态（例如刚才那个歌单还开着）。
+  ///
+  /// 换分区时页面会统一把各个详情字段清空，所以来源页自己的层级得先存一份，
+  /// 回来那一帧再塞回去（见 [_selectSection] 的 `restore`）。
+  VoidCallback? _detailReturnRestore;
+
   Set<String> _favoritePaths = <String>{};
   bool _favoritesLoading = false;
   Object? _favoritesError;
@@ -2293,6 +2306,7 @@ class _LibraryPageState extends State<LibraryPage>
     final ArtistGroup? group = _selectedArtistGroup;
     if (group == null) {
       _update(() => _selectedArtist = null);
+      _returnToOriginSection();
       return;
     }
     _clearSelection();
@@ -2309,6 +2323,7 @@ class _LibraryPageState extends State<LibraryPage>
           ),
       leave: () => _selectedArtist = null,
     );
+    _returnToOriginSection();
   }
 
   /// 从专辑详情退回列表
@@ -2316,6 +2331,7 @@ class _LibraryPageState extends State<LibraryPage>
     final AlbumGroup? group = _selectedAlbumGroup;
     if (group == null) {
       _update(() => _selectedAlbumKey = null);
+      _returnToOriginSection();
       return;
     }
     _clearSelection();
@@ -2333,6 +2349,45 @@ class _LibraryPageState extends State<LibraryPage>
           ),
       leave: () => _selectedAlbumKey = null,
     );
+    _returnToOriginSection();
+  }
+
+  /// 把「这个分区当前停在哪一层」存成闭包，返回时原样还原。
+  ///
+  /// 只管详情层级，不动列表数据：曲目、分组本来就还在内存里。
+  VoidCallback _captureSectionDetail() {
+    final int? playlistId = _selectedPlaylistId;
+    final String? artist = _selectedArtist;
+    final String? albumKey = _selectedAlbumKey;
+    final bool statsOpen = _libraryStatsOpen;
+    final AudioQuality? quality = _qualityDetail;
+    final String? folder = _folderDetail;
+    return () {
+      _selectedPlaylistId = playlistId;
+      _selectedArtist = artist;
+      _selectedAlbumKey = albumKey;
+      _libraryStatsOpen = statsOpen;
+      _qualityDetail = quality;
+      _folderDetail = folder;
+    };
+  }
+
+  /// 关掉详情后，退回进来的那个分区。
+  ///
+  /// 从歌单 / 收藏 / 音乐列表点专辑名、从播放岛或播放页点歌手，都算「借道」
+  /// 去看详情：返回应该回到原处（来源页自己的详情也还原，歌单还开着就还是
+  /// 那个歌单），而不是停在专辑 / 艺术家的列表上。
+  ///
+  /// 在分区**内部**点开的详情没有来源，行为不变——退回本分区列表。
+  void _returnToOriginSection() {
+    final LibrarySection? origin = _detailReturnSection;
+    final VoidCallback? restore = _detailReturnRestore;
+    _detailReturnSection = null;
+    _detailReturnRestore = null;
+    if (origin == null || origin == _section) {
+      return;
+    }
+    _selectSection(origin, restore: restore);
   }
 
   /// 正在看的那位艺术家的分组（没进详情就是 null）
@@ -2950,9 +3005,17 @@ class _LibraryPageState extends State<LibraryPage>
 
   /// 切换分区。
   ///
-  /// [select] 用于「一步进详情」（从听歌统计、正在播放页点艺术家 / 专辑）：
-  /// 目标详情的选中与分区切换落在同一帧，不会先露出目标分区的列表。
-  void _selectSection(LibrarySection section, {VoidCallback? select}) {
+  /// [select] 用于「一步进详情」（从列表点专辑名、从听歌统计、正在播放页点
+  /// 艺术家 / 专辑）：目标详情的选中与分区切换落在同一帧，不会先露出目标分区
+  /// 的列表。
+  ///
+  /// [restore] 是「退回来源」时用的：切回去之前先把那个分区原来的详情状态
+  /// 塞回来（从歌单详情点进专辑，返回时要回到那个歌单而不是歌单列表）。
+  void _selectSection(
+    LibrarySection section, {
+    VoidCallback? select,
+    VoidCallback? restore,
+  }) {
     hangMark('分区：${section.name}${select == null ? '' : '（带详情）'}');
     // 正在改元数据时点导航：等同于「返回」，别把人困在编辑界面里
     _closeMetadataEditor();
@@ -2970,6 +3033,9 @@ class _LibraryPageState extends State<LibraryPage>
           _folderDetail = null;
           select();
         });
+        // 本分区内部换详情：之前那次跨分区跳转的来源作废
+        _detailReturnSection = null;
+        _detailReturnRestore = null;
         _clearSelection();
         return;
       }
@@ -2989,6 +3055,9 @@ class _LibraryPageState extends State<LibraryPage>
           _folderDetail = null;
         });
       }
+      // 手动回到本分区的列表：之前那次跨分区跳转的来源就作废了
+      _detailReturnSection = null;
+      _detailReturnRestore = null;
       _clearSelection();
       return;
     }
@@ -2997,6 +3066,15 @@ class _LibraryPageState extends State<LibraryPage>
     // 离开前先记下它是不是正开着详情：下面会顺手把统计子页关掉，签名就没了
     final LibrarySection previous = _section;
     final bool leavingDetail = _selectionSignature(previous).isNotEmpty;
+    // 带详情目标跨分区跳：记下来源分区与它的详情状态，返回时按原路退回
+    if (select != null) {
+      _detailReturnSection = previous;
+      _detailReturnRestore = _captureSectionDetail();
+    } else {
+      _detailReturnSection = null;
+      _detailReturnRestore = null;
+    }
+
     _section = section;
     _sectionNotifier.value = section;
     if (section == LibrarySection.library) {
@@ -3037,6 +3115,9 @@ class _LibraryPageState extends State<LibraryPage>
         _selectedArtist = null;
         _selectedAlbumKey = null;
         _selectedPlaylistId = null;
+        // 退回来源分区时，把那个分区自己的详情层级还回去（歌单还开着就还是
+        // 歌单）。这一步必须排在上面三行之后：清空是「换分区」的默认动作。
+        restore?.call();
         // 已在上面清过搜索词时，让所有分区快照过期，否则切回来会用到带过滤的旧快照
         if (clearedQuery) {
           _stateVersion += 1;

@@ -1563,6 +1563,119 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
+
+  testWidgets('从歌单详情点专辑名，返回回到那个歌单', (WidgetTester tester) async {
+    await pumpLibrary(
+      tester,
+      tracks: <Track>[
+        sampleTrack(
+          title: '夜航',
+          artist: '林间电台',
+          album: '夜之专辑',
+          path: '/music/夜航.mp3',
+        ),
+      ],
+      seed: (FakeLibraryRepository repo) async {
+        final Playlist playlist = await repo.createPlaylist('晨间');
+        await repo.addTrackToPlaylist(playlist.id.toInt(), '/music/夜航.mp3');
+      },
+    );
+    await openPlaylists(tester);
+    await tester.tap(find.text('晨间'));
+    await tester.pumpAndSettle();
+    expect(find.text('新建歌单'), findsNothing, reason: '已经在歌单详情里');
+
+    // 点行里的专辑名：切到专辑分区、直接落到那张专辑
+    await tester.tap(find.text('夜之专辑').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<LibraryRail>(find.byType(LibraryRail)).section,
+      LibrarySection.albums,
+    );
+    expect(find.text('晨间'), findsNothing);
+
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<LibraryRail>(find.byType(LibraryRail)).section,
+      LibrarySection.playlists,
+      reason: '从哪来的回哪去，不该停在专辑列表',
+    );
+    expect(find.text('晨间'), findsOneWidget, reason: '回来的是那个歌单详情');
+    expect(find.text('新建歌单'), findsNothing, reason: '不是歌单列表');
+  });
+
+  testWidgets('从歌单详情点播放岛歌手，返回也回到那个歌单', (WidgetTester tester) async {
+    final FakePlaybackService playback = FakePlaybackService(
+      isAvailable: true,
+      durationSecs: 180,
+    );
+    await pumpLibrary(
+      tester,
+      playback: playback,
+      tracks: <Track>[
+        sampleTrack(
+          title: '夜航',
+          artist: '林间电台',
+          album: '夜之专辑',
+          path: '/music/夜航.mp3',
+        ),
+      ],
+      seed: (FakeLibraryRepository repo) async {
+        final Playlist playlist = await repo.createPlaylist('晨间');
+        await repo.addTrackToPlaylist(playlist.id.toInt(), '/music/夜航.mp3');
+      },
+    );
+    await openPlaylists(tester);
+    await tester.tap(find.text('晨间'));
+    await tester.pumpAndSettle();
+
+    // 先播一首，播放岛上才有歌手可点
+    await tester.tap(find.text('夜航').first);
+    await tester.pump(const Duration(milliseconds: 50));
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('player-bar-open-artist')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<LibraryRail>(find.byType(LibraryRail)).section,
+      LibrarySection.artists,
+    );
+
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<LibraryRail>(find.byType(LibraryRail)).section,
+      LibrarySection.playlists,
+    );
+    expect(find.text('晨间'), findsOneWidget, reason: '回到那个歌单详情');
+    expect(find.text('新建歌单'), findsNothing);
+  });
+
+  testWidgets('在专辑列表里点开的详情，返回仍是专辑列表', (WidgetTester tester) async {
+    await pumpLibrary(tester, tracks: twoTracks());
+
+    await tester.tap(
+      find.descendant(of: find.byType(LibraryRail), matching: find.text('专辑')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('夜之专辑').first);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('返回'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<LibraryRail>(find.byType(LibraryRail)).section,
+      LibrarySection.albums,
+      reason: '在本分区里点开的详情没有来源，退回本分区列表',
+    );
+    expect(find.byTooltip('返回'), findsNothing);
+  });
 }
 
 /// 播一首并打开正在播放页：后面的跳转测试都从这一步开始
