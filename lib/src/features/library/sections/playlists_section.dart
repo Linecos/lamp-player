@@ -876,6 +876,7 @@ extension _PlaylistsSection on _LibraryPageState {
       storageKey: PageStorageKey<String>('tracks:playlist:${playlist.id}'),
       playingPath: _currentTrack?.path,
       onPlay: (Track track) => unawaited(_playFrom(shown, track)),
+      onOpenAlbum: _openAlbumOf,
       onRemove: (Track track) => unawaited(_removeTrackFromPlaylist(track)),
       favoritePaths: _favoritePaths,
       onToggleFavorite: (Track track) => unawaited(_toggleFavorite(track)),

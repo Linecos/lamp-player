@@ -167,6 +167,7 @@ extension _HistorySection on _LibraryPageState {
       storageKey: const PageStorageKey<String>('tracks:history'),
       playingPath: _currentTrack?.path,
       onPlay: (Track track) => unawaited(_playFrom(visible, track)),
+      onOpenAlbum: _openAlbumOf,
       favoritePaths: _favoritePaths,
       onToggleFavorite: (Track track) => unawaited(_toggleFavorite(track)),
       onContextAction: (Track track, TrackContextAction action) =>

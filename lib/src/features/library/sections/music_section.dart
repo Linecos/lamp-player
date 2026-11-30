@@ -149,6 +149,7 @@ extension _MusicSection on _LibraryPageState {
         storageKey: const PageStorageKey<String>('tracks:search'),
         playingPath: _currentTrack?.path,
         onPlay: (Track track) => unawaited(_playFrom(list, track)),
+        onOpenAlbum: _openAlbumOf,
         favoritePaths: _favoritePaths,
         onToggleFavorite: (Track track) => unawaited(_toggleFavorite(track)),
         onContextAction: (Track track, TrackContextAction action) =>
@@ -200,6 +201,7 @@ extension _MusicSection on _LibraryPageState {
       storageKey: const PageStorageKey<String>('tracks:music'),
       playingPath: _currentTrack?.path,
       onPlay: (Track track) => unawaited(_playFrom(list, track)),
+      onOpenAlbum: _openAlbumOf,
       favoritePaths: _favoritePaths,
       onToggleFavorite: (Track track) => unawaited(_toggleFavorite(track)),
       onContextAction: (Track track, TrackContextAction action) =>

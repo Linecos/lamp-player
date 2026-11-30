@@ -208,6 +208,7 @@ extension _ArtistsSection on _LibraryPageState {
                   ),
                   playingPath: _currentTrack?.path,
                   onPlay: (Track track) => unawaited(_playFrom(tracks, track)),
+                  onOpenAlbum: _openAlbumOf,
                   favoritePaths: _favoritePaths,
                   onToggleFavorite: (Track track) =>
                       unawaited(_toggleFavorite(track)),

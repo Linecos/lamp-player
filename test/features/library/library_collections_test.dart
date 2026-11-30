@@ -1401,6 +1401,8 @@ void main() {
   testWidgets('在音乐列表收藏后可出现在收藏页，取消后回到空态', (WidgetTester tester) async {
     await pumpLibrary(tester, tracks: twoTracks());
 
+    // 爱心只在悬停的那一行露出来（列表按拼音排，第一行是潮汐）
+    await hoverText(tester, '潮汐');
     await tester.tap(find.byTooltip('收藏').first);
     await tester.pumpAndSettle();
     expect(find.byTooltip('取消收藏'), findsOneWidget);
@@ -1411,7 +1413,8 @@ void main() {
     expect(find.text('潮汐'), findsOneWidget);
     expect(find.byTooltip('取消收藏'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('取消收藏'));
+    await hoverText(tester, '潮汐');
+    await tester.tap(find.byTooltip('取消收藏').first);
     await tester.pumpAndSettle();
 
     expect(find.text('还没有收藏'), findsOneWidget);

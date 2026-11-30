@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1041,6 +1042,66 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(listView().onReorder, isNull, reason: '搜索结果是子集，拖出来的顺序没意义');
+  });
+
+  testWidgets('点专辑名跳到那张专辑的详情', (WidgetTester tester) async {
+    await pumpLibrary(tester, tracks: twoTracks());
+
+    // 专辑列只在宽布局出现；点它应当切到专辑分区、直接落到这张专辑
+    await tester.tap(find.text('夜之专辑'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('返回'), findsOneWidget, reason: '进入专辑详情');
+    expect(find.text('夜航'), findsWidgets, reason: '详情里是这张专辑的曲目');
+
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('返回'), findsNothing, reason: '退回专辑列表');
+    expect(find.text('夜之专辑'), findsWidgets);
+  });
+
+  testWidgets('长按序号就能拖动排序，行尾不再有六点把手', (WidgetTester tester) async {
+    final FakeSessionStore session = FakeSessionStore();
+    await pumpLibrary(
+      tester,
+      tracks: <Track>[
+        sampleTrack(title: 'A 曲', path: '/music/a.mp3', album: '甲'),
+        sampleTrack(title: 'B 曲', path: '/music/b.mp3', album: '甲'),
+        sampleTrack(title: 'C 曲', path: '/music/c.mp3', album: '甲'),
+      ],
+      sessionStore: session,
+    );
+
+    expect(
+      find.byIcon(Icons.drag_indicator),
+      findsNothing,
+      reason: '六点把手已经从行尾撤掉',
+    );
+    expect(
+      // 用的是自定义子类（长按 340ms），按基类判等的话 byType 匹不上
+      find.byWidgetPredicate((Widget w) => w is ReorderableDragStartListener),
+      findsNWidgets(3),
+      reason: '每行的序号都是长按把手',
+    );
+
+    // 长按第 1 行的序号，往下拖一格（分几帧移，一次性跳过去不会被认成拖动）
+    final TestGesture drag = await tester.startGesture(
+      tester.getCenter(find.text('1')),
+    );
+    // 这里的长按是 340ms（比系统的 500ms 短），等 420ms 足够
+    await tester.pump(const Duration(milliseconds: 420));
+    for (int i = 0; i < 6; i += 1) {
+      await drag.moveBy(const Offset(0, 12));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await drag.up();
+    await tester.pumpAndSettle();
+
+    expect(session.snapshot.musicOrder, <String>[
+      '/music/b.mp3',
+      '/music/a.mp3',
+      '/music/c.mp3',
+    ], reason: 'A 拖到 B 后面：长按序号就是拖动把手');
   });
 
   testWidgets('启动时按会话里的自定义顺序铺开曲库', (WidgetTester tester) async {

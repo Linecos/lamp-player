@@ -393,7 +393,9 @@ void main() {
         find.byKey(const ValueKey<String>('library-selection-toggle')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey<String>('track-select-all')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('library-select-all')),
+      );
       await tester.pumpAndSettle();
 
       expect(

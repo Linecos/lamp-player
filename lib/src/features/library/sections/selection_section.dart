@@ -173,13 +173,35 @@ extension _SelectionSection on _LibraryPageState {
   }
 
   Widget _buildSelectionToggle(BuildContext context) {
-    return OutlinedButton.icon(
+    final Widget toggle = OutlinedButton.icon(
       key: const ValueKey<String>('library-selection-toggle'),
       // 与「播放全部」等按钮同一套高度 / 内边距，并排时不会一高一矮
       style: _headerButtonStyle(),
       onPressed: _toggleSelectionMode,
       icon: Icon(_selectionMode ? Icons.close : Icons.checklist),
       label: Text(_selectionMode ? '退出多选' : '多选'),
+    );
+    if (!_selectionMode) {
+      return toggle;
+    }
+    // 列表不再有列头，那个「全选」复选框没地方放了：并到多选按钮左边，
+    // 每个分区都调这一处，歌单 / 专辑这些详情页也能一键全选
+    final List<Track> visible = _selectionVisibleTracks;
+    final bool allSelected =
+        visible.isNotEmpty &&
+        visible.every((Track track) => _selectedPaths.contains(track.path));
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        TextButton(
+          key: const ValueKey<String>('library-select-all'),
+          style: _headerButtonStyle(),
+          onPressed: visible.isEmpty ? null : _toggleSelectAll,
+          child: Text(allSelected ? '取消全选' : '全选'),
+        ),
+        const SizedBox(width: Spacing.xs),
+        toggle,
+      ],
     );
   }
 

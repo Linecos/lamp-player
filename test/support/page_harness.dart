@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lamp_player/src/app/app_lifecycle.dart';
@@ -79,6 +80,44 @@ List<Track> twoTracks() => <Track>[
   sampleTrack(title: '夜航', artist: '林间电台', album: '夜之专辑'),
   sampleTrack(title: '潮汐', artist: '海岸线', album: '玻璃海', durationSecs: 200),
 ];
+
+/// 把鼠标移到某一行的文字上。
+///
+/// 行尾那颗爱心只在悬停时才出现（看不见时 `IgnorePointer` 让点击穿过去），
+/// 所以要点它之前必须先绕这一圈。同一个测试里可能移好几次，上一次的指针
+/// 要先摘掉，否则会撞上「这个 id 已经按下」。
+TestGesture? _hoverPointer;
+
+Future<void> hoverText(WidgetTester tester, String text) async {
+  final TestGesture? previous = _hoverPointer;
+  if (previous != null) {
+    _hoverPointer = null;
+    try {
+      await previous.removePointer();
+    } on Object {
+      // 已经摘过了：继续
+    }
+  }
+  final TestGesture mouse = await tester.createGesture(
+    kind: PointerDeviceKind.mouse,
+  );
+  _hoverPointer = mouse;
+  addTearDown(() async {
+    if (identical(_hoverPointer, mouse)) {
+      _hoverPointer = null;
+    }
+    try {
+      await mouse.removePointer();
+    } on Object {
+      // 测试结束时可能已经摘过
+    }
+  });
+  await mouse.addPointer(location: Offset.zero);
+  // 先让指针在 (0,0) 落稳，再移过去：少了这一帧，moveTo 可能不产生 enter
+  await tester.pump();
+  await mouse.moveTo(tester.getCenter(find.text(text).first));
+  await tester.pumpAndSettle();
+}
 
 Finder get playlistNameField => find.descendant(
   of: find.byType(AlertDialog),

@@ -6,7 +6,12 @@ import 'package:lamp_player/src/theme/app_theme.dart';
 
 import '../../support/fake_library.dart';
 
-Future<void> _pump(WidgetTester tester, {double width = 1000}) async {
+Future<void> _pump(
+  WidgetTester tester, {
+  double width = 1000,
+  bool withFavorite = false,
+  bool favored = false,
+}) async {
   tester.view.physicalSize = Size(width, 600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
@@ -26,6 +31,8 @@ Future<void> _pump(WidgetTester tester, {double width = 1000}) async {
             ),
           ],
           onPlay: (Track _) {},
+          onToggleFavorite: withFavorite ? (Track _) {} : null,
+          favoritePaths: favored ? <String>{'/music/夜航.mp3'} : const <String>{},
         ),
       ),
     ),
@@ -34,19 +41,73 @@ Future<void> _pump(WidgetTester tester, {double width = 1000}) async {
 }
 
 void main() {
-  testWidgets('列头加粗，列与列之间留 16px', (WidgetTester tester) async {
+  testWidgets('没有列头：标题与艺术家叠成两行，专辑单独一列', (WidgetTester tester) async {
     await _pump(tester);
 
-    final Text header = tester.widget<Text>(find.text('标题'));
-    expect(header.style?.fontWeight, FontWeight.w600);
+    // 列头整行都不在了
+    expect(find.text('#'), findsNothing);
+    expect(find.text('标题'), findsNothing);
+    expect(find.text('时长'), findsNothing);
 
-    double gap(String left, String right) =>
-        tester.getRect(find.text(right)).left -
-        tester.getRect(find.text(left)).right;
+    // 标题在上、艺术家在下，同一个左缘
+    final Rect title = tester.getRect(find.text('夜航'));
+    final Rect artist = tester.getRect(find.text('林间电台'));
+    expect(
+      artist.top,
+      greaterThanOrEqualTo(title.bottom - 1),
+      reason: '艺术家在标题下面一行',
+    );
+    expect(artist.left, closeTo(title.left, 0.5), reason: '两行左对齐');
 
-    expect(gap('标题', '艺术家'), 16);
-    expect(gap('艺术家', '专辑'), 16);
-    expect(gap('专辑', '时长'), 16);
+    // 专辑仍是独立的一列，落在标题那一列的右边
+    final Rect album = tester.getRect(find.text('夜之专辑'));
+    expect(album.left, greaterThan(artist.right), reason: '专辑在标题列右侧');
+    expect(album.center.dy, closeTo(title.center.dy, 24), reason: '与标题同一水平带');
+  });
+
+  testWidgets('没收藏的爱心默认不显示，看不见也点不到', (WidgetTester tester) async {
+    await _pump(tester, withFavorite: true);
+
+    final AnimatedOpacity heart = tester.widget<AnimatedOpacity>(
+      find.byType(AnimatedOpacity),
+    );
+    expect(heart.opacity, 0, reason: '一排空心的爱心太吵，只在悬停行显示');
+    final Finder ignore = find.ancestor(
+      of: find.byTooltip('收藏'),
+      matching: find.byType(IgnorePointer),
+    );
+    expect(tester.widget<IgnorePointer>(ignore.first).ignoring, isTrue);
+  });
+
+  testWidgets('已收藏的爱心常亮，不用悬停', (WidgetTester tester) async {
+    await _pump(tester, withFavorite: true, favored: true);
+
+    final AnimatedOpacity heart = tester.widget<AnimatedOpacity>(
+      find.byType(AnimatedOpacity),
+    );
+    expect(heart.opacity, 1, reason: '收过的要一直亮着，扫一圈就能看出收了哪些');
+    final Finder ignore = find.ancestor(
+      of: find.byTooltip('取消收藏'),
+      matching: find.byType(IgnorePointer),
+    );
+    expect(tester.widget<IgnorePointer>(ignore.first).ignoring, isFalse);
+  });
+
+  testWidgets('时长钉在最右，爱心在它左边且与两侧列等距', (WidgetTester tester) async {
+    await _pump(tester, withFavorite: true);
+
+    // 爱心那一格的槽位（40 宽），不是图标本身
+    final Rect heart = tester.getRect(find.byType(AnimatedOpacity));
+    final Rect duration = tester.getRect(find.text('03:05'));
+    final Rect album = tester.getRect(find.text('夜之专辑'));
+
+    expect(heart.left, greaterThan(album.right), reason: '爱心在专辑列右边');
+    expect(duration.right, greaterThan(heart.right), reason: '时长在最右边');
+    expect(
+      duration.left - heart.right,
+      closeTo(8, 0.5),
+      reason: '爱心与时长之间留 8，和左边那一侧对称',
+    );
   });
 
   testWidgets('时长与序号同档 13，且用等宽数字', (WidgetTester tester) async {
@@ -63,13 +124,15 @@ void main() {
     expect(index.style?.fontSize, 13);
   });
 
-  testWidgets('窄容器收起专辑列时不留多余间距', (WidgetTester tester) async {
+  testWidgets('窄容器收起专辑列，标题与艺术家仍在', (WidgetTester tester) async {
     await _pump(tester, width: 800);
 
-    expect(find.text('艺术家'), findsOneWidget);
-    expect(find.text('专辑'), findsNothing);
+    expect(find.text('夜之专辑'), findsNothing, reason: '窄了先收专辑列');
+    expect(find.text('夜航'), findsOneWidget);
+    expect(find.text('林间电台'), findsOneWidget, reason: '艺术家是副标题，不占列、不随宽度消失');
     expect(tester.takeException(), isNull);
   });
+
   testWidgets('只改宽度（侧栏动画）时列表不重建，只重新布局', (WidgetTester tester) async {
     await _pump(tester, width: 1000);
     final Finder list = find.descendant(

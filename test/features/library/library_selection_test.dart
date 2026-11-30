@@ -12,7 +12,7 @@ Finder get _selectionToggle =>
     find.byKey(const ValueKey<String>('library-selection-toggle'));
 
 Finder get _selectAllBox =>
-    find.byKey(const ValueKey<String>('track-select-all'));
+    find.byKey(const ValueKey<String>('library-select-all'));
 
 Finder _rowBox(String path) =>
     find.byKey(ValueKey<String>('track-select-$path'));
@@ -22,7 +22,7 @@ Future<void> _enterSelection(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-/// 表头复选框：一键全选 / 取消全选（工具条撤掉后它成了唯一入口）
+/// 标题行上的「全选」按钮：列表不再有列头之后，它是一键全选 / 取消的入口
 Future<void> _selectAll(WidgetTester tester) async {
   await tester.tap(_selectAllBox);
   await tester.pumpAndSettle();
@@ -108,7 +108,7 @@ void main() {
     expect(find.text('已选 3 首'), findsOneWidget, reason: 'Shift 应从锚点选中整段范围');
   });
 
-  testWidgets('表头复选框全选 / 取消全选作用于当前列表', (WidgetTester tester) async {
+  testWidgets('标题行的全选 / 取消全选作用于当前列表', (WidgetTester tester) async {
     await pumpLibrary(tester, tracks: twoTracks());
     await _enterSelection(tester);
 
@@ -131,7 +131,7 @@ void main() {
     }
 
     await ctrlA();
-    expect(find.text('已选 2 首'), findsOneWidget, reason: 'Ctrl+A 与表头复选框等价');
+    expect(find.text('已选 2 首'), findsOneWidget, reason: 'Ctrl+A 与全选按钮等价');
 
     await ctrlA();
     expect(find.text('已选 0 首'), findsOneWidget, reason: '再按一次取消全选');
@@ -262,12 +262,9 @@ void main() {
 
   testWidgets('已选计数留在标题行，不再有工具条按钮', (WidgetTester tester) async {
     await pumpLibrary(tester, tracks: twoTracks());
-    // 排序按钮上也写着「标题」，这里只量表头那一处
-    final Finder headerTitle = find.descendant(
-      of: find.byType(TrackListView),
-      matching: find.text('标题'),
-    );
-    final double listHeaderTop = tester.getTopLeft(headerTitle).dy;
+    // 列表已经没有列头了，拿列表本身的位置当基准
+    final Finder list = find.byType(TrackListView).first;
+    final double listTop = tester.getTopLeft(list).dy;
 
     await _enterSelection(tester);
 
@@ -276,8 +273,8 @@ void main() {
     expect(bar.center.dy, closeTo(playAll.center.dy, 18), reason: '应与标题按钮同一行');
     expect(bar.right, lessThan(playAll.left), reason: '不能盖住右侧按钮');
     expect(
-      tester.getTopLeft(headerTitle).dy,
-      closeTo(listHeaderTop, 0.5),
+      tester.getTopLeft(list).dy,
+      closeTo(listTop, 0.5),
       reason: '列表不应因计数下移',
     );
     expect(find.byTooltip('播放所选'), findsNothing, reason: '工具条已撤掉');

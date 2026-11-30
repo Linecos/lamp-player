@@ -100,6 +100,7 @@ extension _FolderDetailSection on _LibraryPageState {
                   playingPath: _currentTrack?.path,
                   flashPath: _flashTrackPath,
                   onPlay: (Track track) => unawaited(_playFrom(list, track)),
+                  onOpenAlbum: _openAlbumOf,
                   favoritePaths: _favoritePaths,
                   onToggleFavorite: (Track track) =>
                       unawaited(_toggleFavorite(track)),

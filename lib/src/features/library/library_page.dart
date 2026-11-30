@@ -2139,6 +2139,22 @@ class _LibraryPageState extends State<LibraryPage>
     );
   }
 
+  /// 从任意曲目列表点专辑名：切到专辑分区，直接落到那张专辑的详情。
+  ///
+  /// 不飞封面：行是虚拟列表复用的，拿不到稳定的 Key；`_coverOrigins` 里也就
+  /// 没有这个 tag，返回时 `_flyCoverBack` 走「没落点」那条路，进出都不飞。
+  void _openAlbumOf(Track track) {
+    final String key = albumGroupKey(track);
+    // 分组缓存里没有这张（曲库刚变、还没重算）：不跳，免得进了个空详情
+    if (!_albumGroupsCache.any((AlbumGroup group) => group.key == key)) {
+      return;
+    }
+    _selectSection(
+      LibrarySection.albums,
+      select: () => _selectedAlbumKey = key,
+    );
+  }
+
   /// 播放岛卡片在屏幕上的矩形。
   ///
   /// 飞行层要把它整块挖掉：岛是不透明的，被它盖住的封面本来就不该出现；

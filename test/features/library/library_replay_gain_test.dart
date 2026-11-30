@@ -15,7 +15,7 @@ Future<void> _enterSelectionAndSelectAll(WidgetTester tester) async {
     find.byKey(const ValueKey<String>('library-selection-toggle')),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey<String>('track-select-all')));
+  await tester.tap(find.byKey(const ValueKey<String>('library-select-all')));
   await tester.pumpAndSettle();
 }
 
@@ -361,8 +361,9 @@ void main() {
     await pumpLibrary(
       tester,
       tracks: <Track>[
-        sampleTrack(title: '夜航', loudnessLufs: -25.5),
-        sampleTrack(title: '潮汐', loudnessLufs: -25.5),
+        // 专辑名别和曲名撞：专辑列现在能点，同一个词会命中两处
+        sampleTrack(title: '夜航', album: '专辑甲', loudnessLufs: -25.5),
+        sampleTrack(title: '潮汐', album: '专辑乙', loudnessLufs: -25.5),
       ],
       playback: playback,
       prefetchReplayGain: false,

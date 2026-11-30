@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard;
 
@@ -40,7 +41,10 @@ typedef TrackSelectCallback = void Function(
   required bool range,
 });
 
-/// 曲库列表：固定表头 + 虚拟滚动（`ListView.builder` + `itemExtent`）。
+/// 曲库列表：虚拟滚动（`ListView.builder` + `itemExtent`），没有列头。
+///
+/// 行里就是「序号 · 封面 · 标题 + 艺术家两行 · 专辑 · 时长」，靠排版本身区分
+/// 各列；艺术家进了标题下面那一行，宽窗口才多出专辑列。
 ///
 /// 只负责展示与点击回调，数据与播放由页面决定，因此可以在 `test/` 下
 /// 用普通 `Track` 列表直接渲染，不依赖 Rust。
@@ -68,6 +72,7 @@ class TrackListView extends StatefulWidget {
     this.inPlaylist = false,
     this.selectionAllFavored = false,
     this.onReorder,
+    this.onOpenAlbum,
     this.controller,
     this.flashPath,
   });
@@ -130,6 +135,9 @@ class TrackListView extends StatefulWidget {
   /// `to` 是「取走该行之后」的插入位置，直接拿它落库即可。
   final void Function(int from, int to)? onReorder;
 
+  /// 点专辑名跳到那张专辑的详情；为空时专辑列只是文字。
+  final void Function(Track track)? onOpenAlbum;
+
   @override
   State<TrackListView> createState() => _TrackListViewState();
 }
@@ -137,7 +145,6 @@ class TrackListView extends StatefulWidget {
 class _TrackListViewState extends State<TrackListView> {
   /// 上一次按哪组列可见性构建的子树；仅用于跨「纯宽度变化」复用
   Widget? _cached;
-  bool _cachedArtist = false;
   bool _cachedAlbum = false;
 
   List<Track> get tracks => widget.tracks;
@@ -166,98 +173,69 @@ class _TrackListViewState extends State<TrackListView> {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final bool showArtist = constraints.maxWidth >= 720;
+        // 艺术家进了标题下面那一行，不再占一列，只剩专辑按宽度显隐
         final bool showAlbum = constraints.maxWidth >= 900;
         final Widget? cached = _cached;
-        if (cached != null &&
-            showArtist == _cachedArtist &&
-            showAlbum == _cachedAlbum) {
+        if (cached != null && showAlbum == _cachedAlbum) {
           return cached;
         }
-        _cachedArtist = showArtist;
         _cachedAlbum = showAlbum;
-        _cached = _build(context, showArtist, showAlbum);
+        _cached = _build(context, showAlbum);
         return _cached!;
       },
     );
   }
 
-  Widget _build(BuildContext context, bool showArtist, bool showAlbum) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _TrackHeader(
-          showArtist: showArtist,
-          showAlbum: showAlbum,
-          showMenu: onRemove != null,
-          showFavorite: onToggleFavorite != null,
-          showSelection: selectionMode,
-          showHandle: onReorder != null,
-          // 复选框的「全选」只有多选模式、且页面给了回调才出现
-          onSelectAll: selectionMode ? onSelectAll : null,
-          allSelected:
-              selectionMode &&
-              tracks.isNotEmpty &&
-              tracks.every((Track track) => selectedPaths.contains(track.path)),
-          someSelected:
-              selectionMode &&
-              tracks.any((Track track) => selectedPaths.contains(track.path)),
-        ),
-        Expanded(
-          child: onReorder == null
-              ? ListView.builder(
-                  key: storageKey,
-                  controller: widget.controller,
-                  itemCount: tracks.length,
-                  itemExtent: TrackListView.rowExtent,
-                  // 列表铺到窗口底，行可以从播放岛下面穿过；留白保证滚到底时
-                  // 最后一行停在岛上方，悬停高亮的圆角也不会被压住
-                  padding: const EdgeInsets.only(
-                    bottom: PlayerBar.occupiedHeight + 8,
-                  ),
-                  itemBuilder: (BuildContext context, int index) =>
-                      _rowAt(index, showArtist, showAlbum),
-                )
-              // 可拖拽排序：行自己带 key，拖拽把手只在行尾，点击仍然是播放
-              : ReorderableListView.builder(
-                  key: storageKey,
-                  scrollController: widget.controller,
-                  itemCount: tracks.length,
-                  itemExtent: TrackListView.rowExtent,
-                  buildDefaultDragHandles: false,
-                  padding: const EdgeInsets.only(
-                    bottom: PlayerBar.occupiedHeight + 8,
-                  ),
-                  // onReorderItem 的 newIndex 已经扣掉被取走的那一行
-                  onReorderItem: onReorder!,
-                  proxyDecorator:
-                      (Widget child, int index, Animation<double> animation) =>
-                          Material(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(Radii.md),
-                            child: child,
-                          ),
-                  itemBuilder: (BuildContext context, int index) =>
-                      KeyedSubtree(
-                        key: ValueKey<String>(tracks[index].path),
-                        child: _rowAt(index, showArtist, showAlbum),
-                      ),
-                ),
-        ),
-      ],
-    );
+  Widget _build(BuildContext context, bool showAlbum) {
+    // 列表顶部不再有列头：标题、艺术家、专辑、时长这些位置靠行的排版本身
+    // 区分，一行里就是「封面 + 两行字 + 专辑 + 时长」
+    return onReorder == null
+        ? ListView.builder(
+            key: storageKey,
+            controller: widget.controller,
+            itemCount: tracks.length,
+            itemExtent: TrackListView.rowExtent,
+            // 列表铺到窗口底，行可以从播放岛下面穿过；留白保证滚到底时
+            // 最后一行停在岛上方，悬停高亮的圆角也不会被压住
+            padding: const EdgeInsets.only(
+              bottom: PlayerBar.occupiedHeight + 8,
+            ),
+            itemBuilder: (BuildContext context, int index) =>
+                _rowAt(index, showAlbum),
+          )
+        // 可拖拽排序：行自己带 key，拖拽把手只在行尾，点击仍然是播放
+        : ReorderableListView.builder(
+            key: storageKey,
+            scrollController: widget.controller,
+            itemCount: tracks.length,
+            itemExtent: TrackListView.rowExtent,
+            buildDefaultDragHandles: false,
+            padding: const EdgeInsets.only(
+              bottom: PlayerBar.occupiedHeight + 8,
+            ),
+            // onReorderItem 的 newIndex 已经扣掉被取走的那一行
+            onReorderItem: onReorder!,
+            proxyDecorator:
+                (Widget child, int index, Animation<double> animation) =>
+                    Material(
+                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(Radii.md),
+                      child: child,
+                    ),
+            itemBuilder: (BuildContext context, int index) => KeyedSubtree(
+              key: ValueKey<String>(tracks[index].path),
+              child: _rowAt(index, showAlbum),
+            ),
+          );
   }
 
-  Widget _rowAt(int index, bool showArtist, bool showAlbum) {
+  Widget _rowAt(int index, bool showAlbum) {
     final Track track = tracks[index];
     return _TrackRow(
       track: track,
       index: index,
       playing: track.path == playingPath,
       flash: track.path == widget.flashPath,
-      showArtist: showArtist,
       showAlbum: showAlbum,
       selectionMode: selectionMode,
       selected: selectedPaths.contains(track.path),
@@ -272,97 +250,10 @@ class _TrackListViewState extends State<TrackListView> {
           ? null
           : (TrackContextAction action) => onContextAction!(track, action),
       dragIndex: onReorder == null ? null : index,
+      onOpenAlbum: widget.onOpenAlbum,
       selectedCount: selectedPaths.length,
       inPlaylist: widget.inPlaylist,
       selectionAllFavored: widget.selectionAllFavored,
-    );
-  }
-}
-
-class _TrackHeader extends StatelessWidget {
-  const _TrackHeader({
-    required this.showArtist,
-    required this.showAlbum,
-    required this.showMenu,
-    required this.showFavorite,
-    required this.showSelection,
-    this.showHandle = false,
-    this.onSelectAll,
-    this.allSelected = false,
-    this.someSelected = false,
-  });
-
-  final bool showArtist;
-  final bool showAlbum;
-  final bool showMenu;
-  final bool showFavorite;
-  final bool showSelection;
-  final bool showHandle;
-
-  /// 全选 / 取消全选；为空时不画表头复选框
-  final VoidCallback? onSelectAll;
-  final bool allSelected;
-  final bool someSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final ColorScheme scheme = theme.colorScheme;
-    final TextStyle? style = theme.textTheme.labelMedium?.copyWith(
-      color: scheme.onSurfaceVariant,
-      fontWeight: FontWeight.w600,
-    );
-
-    return Container(
-      height: 32,
-      padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-      ),
-      child: Row(
-        children: <Widget>[
-          if (showSelection)
-            SizedBox(
-              width: 40,
-              // 全选放在表头的复选框里：工具条去掉之后，它是唯一「一键全选」的入口
-              child: onSelectAll == null
-                  ? null
-                  : Checkbox(
-                      key: const ValueKey<String>('track-select-all'),
-                      value: allSelected ? true : (someSelected ? null : false),
-                      tristate: someSelected && !allSelected,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      onChanged: (_) => onSelectAll!(),
-                    ),
-            ),
-          // 行里的序号是居中的，列头也要居中，否则差半个字宽
-          SizedBox(
-            width: 32,
-            child: Text('#', textAlign: TextAlign.center, style: style),
-          ),
-          // 让出封面的位置（宽度与行内封面一致）+ 它右边那段间距，
-          // 否则「标题」列头会和下面的歌名错开
-          const SizedBox(width: TrackListView.coverExtent),
-          const SizedBox(width: Spacing.sm),
-          Expanded(flex: 5, child: Text('标题', style: style)),
-          if (showArtist) ...<Widget>[
-            const SizedBox(width: Spacing.md),
-            Expanded(flex: 2, child: Text('艺术家', style: style)),
-          ],
-          if (showAlbum) ...<Widget>[
-            const SizedBox(width: Spacing.md),
-            Expanded(flex: 2, child: Text('专辑', style: style)),
-          ],
-          const SizedBox(width: Spacing.md),
-          SizedBox(
-            width: 64,
-            child: Text('时长', textAlign: TextAlign.right, style: style),
-          ),
-          if (showFavorite) const SizedBox(width: 40),
-          if (showMenu) const SizedBox(width: 40),
-          if (showHandle) const SizedBox(width: 36),
-        ],
-      ),
     );
   }
 }
@@ -373,7 +264,6 @@ class _TrackRow extends StatelessWidget {
     required this.index,
     required this.playing,
     required this.flash,
-    required this.showArtist,
     required this.showAlbum,
     required this.onPlay,
     required this.selectionMode,
@@ -384,6 +274,7 @@ class _TrackRow extends StatelessWidget {
     this.onToggleFavorite,
     this.onContextAction,
     this.dragIndex,
+    this.onOpenAlbum,
     this.selectedCount = 0,
     this.inPlaylist = false,
     this.selectionAllFavored = false,
@@ -395,7 +286,6 @@ class _TrackRow extends StatelessWidget {
 
   /// 刚被「定位」到的那一行：短暂强调一下，否则目标本来就在屏幕中间时毫无反馈
   final bool flash;
-  final bool showArtist;
   final bool showAlbum;
   final VoidCallback onPlay;
   final bool selectionMode;
@@ -408,6 +298,9 @@ class _TrackRow extends StatelessWidget {
 
   /// 非空表示这一行可拖拽排序，值是该行在当前列表里的下标
   final int? dragIndex;
+
+  /// 点专辑名跳到那张专辑；为空时专辑列只是文字
+  final void Function(Track track)? onOpenAlbum;
 
   /// 当前已勾选多少首：右键落在勾选行上时，菜单要对整批生效并标出数量
   final int selectedCount;
@@ -540,12 +433,67 @@ class _TrackRow extends StatelessWidget {
     );
   }
 
+  /// 序号那一格：可拖拽时它同时是「长按拎起来」的把手。
+  ///
+  /// 用 [ReorderableDelayedDragStartListener] 而不是立即拖：这一格平时是
+  /// 「点这一行就播放」，一点就拎起来会连播放都点不到。
+  Widget _indexCell(ColorScheme scheme, TextStyle? meta) {
+    final Widget cell = SizedBox(
+      width: 32,
+      child: Center(
+        child: playing
+            ? Icon(Icons.graphic_eq, size: 18, color: scheme.primary)
+            : Text('${index + 1}', style: meta),
+      ),
+    );
+    final int? drag = dragIndex;
+    // 多选时这一格让给复选框，拖拽关掉：长按同时是勾选和拎行，会打架
+    if (drag == null || selectionMode) {
+      return cell;
+    }
+    return _QuickDragStartListener(
+      index: drag,
+      child: MouseRegion(cursor: SystemMouseCursors.grab, child: cell),
+    );
+  }
+
+  /// 专辑那一列：给了 [onOpenAlbum] 就能点进去
+  Widget _albumCell(ColorScheme scheme, TextStyle? style) {
+    final Widget text = Text(
+      trackAlbum(track),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
+    final void Function(Track track)? open = onOpenAlbum;
+    if (open == null) {
+      return text;
+    }
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: () => open(track),
+      // 悬停铺一层淡底：不铺的话看不出「专辑名能点」
+      hoverColor: scheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: text,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    // hover 是**整行**的属性（不是某颗按钮自己的）：鼠标停在这一行上才露出
+    // 行尾那几颗图标，离开就收起来
+    return _HoverRow(builder: _buildRow);
+  }
+
+  Widget _buildRow(BuildContext context, bool hovered) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
     final BorderRadius radius = BorderRadius.circular(Radii.md);
 
+    // 副标题（艺术家）比标题小一号、次要色；标题才是这一行的主信息
     final TextStyle? secondary = theme.textTheme.bodyMedium?.copyWith(
       color: scheme.onSurfaceVariant,
     );
@@ -605,18 +553,9 @@ class _TrackRow extends StatelessWidget {
                                   onSelect!(track, toggle: true, range: false),
                       ),
                     ),
-                  SizedBox(
-                    width: 32,
-                    child: Center(
-                      child: playing
-                          ? Icon(
-                              Icons.graphic_eq,
-                              size: 18,
-                              color: scheme.primary,
-                            )
-                          : Text('${index + 1}', style: meta),
-                    ),
-                  ),
+                  // 序号这一格同时也是拖拽把手：长按它就能把这一行拎起来
+                  // （原来在行尾挂一枚六点图标，白占一列宽度）
+                  _indexCell(scheme, meta),
                   AlbumCover(
                     path: track.coverPath,
                     size: TrackListView.coverExtent,
@@ -624,90 +563,41 @@ class _TrackRow extends StatelessWidget {
                     playing: playing,
                   ),
                   const SizedBox(width: Spacing.sm),
+                  // 标题与艺术家叠成两行：一行放不下的时候，第二行比「艺术家
+                  // 单独一列」更好读，也省下一列的宽度给标题
                   Expanded(
                     flex: 5,
-                    child: Text(
-                      track.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: playing ? scheme.primary : scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                  if (showArtist) const SizedBox(width: 16),
-                  if (showArtist)
-                    Expanded(
-                      flex: 2,
-                      child: Text(
-                        trackArtist(track),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: secondary,
-                      ),
-                    ),
-                  if (showAlbum) const SizedBox(width: 16),
-                  if (showAlbum)
-                    Expanded(
-                      flex: 2,
-                      child: Text(
-                        trackAlbum(track),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: secondary,
-                      ),
-                    ),
-                  const SizedBox(width: Spacing.md),
-                  SizedBox(
-                    width: 64,
-                    child: Text(
-                      formatDuration(track.durationSecs),
-                      textAlign: TextAlign.right,
-                      style: meta,
-                    ),
-                  ),
-                  if (onToggleFavorite != null)
-                    SizedBox(
-                      width: 40,
-                      height: 40,
-                      child: IconButton(
-                        tooltip: favored ? '取消收藏' : '收藏',
-                        padding: EdgeInsets.zero,
-                        iconSize: 20,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 40,
-                          height: 40,
-                        ),
-                        onPressed: onToggleFavorite,
-                        icon: Icon(
-                          favored ? Icons.favorite : Icons.favorite_border,
-                          color: favored
-                              ? scheme.primary
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  if (dragIndex != null)
-                    SizedBox(
-                      width: 36,
-                      height: 40,
-                      child: ReorderableDragStartListener(
-                        index: dragIndex!,
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.grab,
-                          child: Icon(
-                            Icons.drag_indicator,
-                            size: 20,
-                            color: scheme.onSurfaceVariant,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          track.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            color: playing ? scheme.primary : scheme.onSurface,
                           ),
                         ),
-                      ),
+                        Text(
+                          trackArtist(track),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: secondary,
+                        ),
+                      ],
                     ),
+                  ),
+                  if (showAlbum) const SizedBox(width: 16),
+                  if (showAlbum)
+                    Expanded(flex: 2, child: _albumCell(scheme, secondary)),
+                  // 行尾从左到右：更多（只歌单详情有）→ 爱心 → 时长。
+                  // 时长钉在最右边，整列数字扫起来是齐的
                   if (onRemove != null)
                     SizedBox(
                       width: 40,
                       child: MenuAnchor(
-                        // 三点贴在最右端：菜单往左开，不然会顶出窗口
+                        // 菜单往左开，不然会顶出窗口
                         style: const MenuStyle(
                           alignment: AlignmentDirectional.bottomEnd,
                         ),
@@ -742,12 +632,97 @@ class _TrackRow extends StatelessWidget {
                             ),
                       ),
                     ),
+                  // **已收藏的常亮**：扫列表时要能看出哪些收了；没收藏的才只在
+                  // 悬停这一行时淡入。看不见时 `IgnorePointer` 让点击穿过去
+                  if (onToggleFavorite != null)
+                    const SizedBox(width: Spacing.xs),
+                  if (onToggleFavorite != null)
+                    SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: AnimatedOpacity(
+                        opacity: hovered || favored ? 1 : 0,
+                        duration: const Duration(milliseconds: 140),
+                        curve: Curves.easeOut,
+                        child: IgnorePointer(
+                          ignoring: !(hovered || favored),
+                          child: IconButton(
+                            tooltip: favored ? '取消收藏' : '收藏',
+                            padding: EdgeInsets.zero,
+                            iconSize: 20,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 40,
+                              height: 40,
+                            ),
+                            onPressed: onToggleFavorite,
+                            icon: Icon(
+                              favored ? Icons.favorite : Icons.favorite_border,
+                              color: favored
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  // 爱心左右各留 8：和两边的列边界等距，看着才是居中的一格
+                  const SizedBox(width: Spacing.xs),
+                  SizedBox(
+                    width: 64,
+                    child: Text(
+                      formatDuration(track.durationSecs),
+                      textAlign: TextAlign.right,
+                      style: meta,
+                    ),
+                  ),
                 ],
               ),
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 把「鼠标在这一行里」这一件事变成 builder 参数。
+///
+/// 行本身是 `StatelessWidget`（数据全由外部给），只有 hover 需要自己的状态；
+/// 单独抽出来，别的字段不会因为 hover 变化而被重写。
+class _HoverRow extends StatefulWidget {
+  const _HoverRow({required this.builder});
+
+  final Widget Function(BuildContext context, bool hovered) builder;
+
+  @override
+  State<_HoverRow> createState() => _HoverRowState();
+}
+
+/// 长按拖动，但比系统默认的 500ms 短一点。
+///
+/// 序号那一格只有 32 宽，按住半秒才有反应会让人以为没点上；340ms 既跟手，
+/// 又不至于像点击一样误触。`ReorderableDelayedDragStartListener` 写死了
+/// `kLongPressTimeout`，只能自己换掉它用的识别器。
+class _QuickDragStartListener extends ReorderableDragStartListener {
+  const _QuickDragStartListener({required super.index, required super.child});
+
+  /// 按住多久开始拖
+  static const Duration delay = Duration(milliseconds: 340);
+
+  @override
+  MultiDragGestureRecognizer createRecognizer() =>
+      DelayedMultiDragGestureRecognizer(delay: delay);
+}
+
+class _HoverRowState extends State<_HoverRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      onEnter: (PointerEnterEvent _) => setState(() => _hovered = true),
+      onExit: (PointerExitEvent _) => setState(() => _hovered = false),
+      child: widget.builder(context, _hovered),
     );
   }
 }
