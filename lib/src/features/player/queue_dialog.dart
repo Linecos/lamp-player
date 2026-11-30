@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../common/formatters/duration.dart';
+import '../../common/widgets/playing_bars.dart';
 import '../../common/widgets/quick_drag.dart';
 import '../../common/scroll/smooth_scroll.dart';
 import '../../common/widgets/album_cover.dart';
@@ -272,13 +273,13 @@ class _PlaybackQueueDialogState extends State<_PlaybackQueueDialog> {
                                         width: 24,
                                         child: Center(
                                           child: current
-                                              ? Icon(
-                                                  Icons.graphic_eq,
+                                              ? PlayingBars(
                                                   size: 18,
                                                   color: scheme.primary,
                                                 )
                                               : Text(
                                                   '${index + 1}',
+                                                  textAlign: TextAlign.center,
                                                   style: theme
                                                       .textTheme
                                                       .bodySmall
@@ -291,6 +292,7 @@ class _PlaybackQueueDialogState extends State<_PlaybackQueueDialog> {
                                       ),
                                     ),
                                   ),
+                                  const SizedBox(width: Spacing.xs),
                                   AlbumCover(
                                     path: track.coverPath,
                                     size: 44,

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show HardwareKeyboard;
 
 import '../../../common/formatters/duration.dart';
 import '../../../common/widgets/album_cover.dart';
+import '../../../common/widgets/playing_bars.dart';
 import '../../../common/widgets/quick_drag.dart';
 import '../../../rust/api/model.dart';
 import '../../player/player_bar.dart';
@@ -443,8 +444,13 @@ class _TrackRow extends StatelessWidget {
       width: 32,
       child: Center(
         child: playing
-            ? Icon(Icons.graphic_eq, size: 18, color: scheme.primary)
-            : Text('${index + 1}', style: meta),
+            ? PlayingBars(size: 18, color: scheme.primary)
+            : Text(
+                '${index + 1}',
+                // 居中：右对齐时「1」左边空得比「14」多，扫一整列看着参差
+                textAlign: TextAlign.center,
+                style: meta,
+              ),
       ),
     );
     final int? drag = dragIndex;
@@ -557,6 +563,9 @@ class _TrackRow extends StatelessWidget {
                   // 序号这一格同时也是拖拽把手：长按它就能把这一行拎起来
                   // （原来在行尾挂一枚六点图标，白占一列宽度）
                   _indexCell(scheme, meta),
+                  // 序号和封面之间透一口气：数字居中后右边只剩半个槽的空隙，
+                  // 贴着封面看着像挤在一起
+                  const SizedBox(width: Spacing.xs),
                   AlbumCover(
                     path: track.coverPath,
                     size: TrackListView.coverExtent,

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lamp_player/src/common/widgets/album_cover.dart';
+import 'package:lamp_player/src/common/widgets/playing_bars.dart';
 import 'package:lamp_player/src/features/library/widgets/track_list_view.dart';
 import 'package:lamp_player/src/rust/api/model.dart';
 import 'package:lamp_player/src/theme/app_theme.dart';
@@ -11,6 +13,7 @@ Future<void> _pump(
   double width = 1000,
   bool withFavorite = false,
   bool favored = false,
+  String? playingPath,
 }) async {
   tester.view.physicalSize = Size(width, 600);
   tester.view.devicePixelRatio = 1;
@@ -31,6 +34,7 @@ Future<void> _pump(
             ),
           ],
           onPlay: (Track _) {},
+          playingPath: playingPath,
           onToggleFavorite: withFavorite ? (Track _) {} : null,
           favoritePaths: favored ? <String>{'/music/夜航.mp3'} : const <String>{},
         ),
@@ -63,6 +67,39 @@ void main() {
     final Rect album = tester.getRect(find.text('夜之专辑'));
     expect(album.left, greaterThan(artist.right), reason: '专辑在标题列右侧');
     expect(album.center.dy, closeTo(title.center.dy, 24), reason: '与标题同一水平带');
+  });
+
+  testWidgets('序号在自己的格子里居中，和封面之间留出间距', (WidgetTester tester) async {
+    await _pump(tester);
+
+    final Rect index = tester.getRect(find.text('1'));
+    final Rect cover = tester.getRect(find.byType(AlbumCover).first);
+    // 槽 32 宽、后面还有 8 的间距：槽中心 = 封面左边 − 8 − 16
+    expect(
+      index.center.dx,
+      closeTo(cover.left - 24, 1),
+      reason: '居中而不是右对齐，单个数字才不会比双数左边空得多',
+    );
+    expect(
+      cover.left - index.right,
+      greaterThanOrEqualTo(8),
+      reason: '数字和封面之间要透一口气',
+    );
+  });
+
+  testWidgets('正在播放那一行用跳动的柱子，不再用静态图标', (WidgetTester tester) async {
+    await _pump(tester, playingPath: '/music/夜航.mp3');
+
+    expect(find.byType(PlayingBars), findsOneWidget, reason: '只有当前那一行在动');
+    // 序号被柱子顶掉了（封面回退图标里也有个 graphic_eq，这里不比图标）
+    expect(find.text('1'), findsNothing);
+  });
+
+  testWidgets('没有正在播放的曲目时，每行都显示序号', (WidgetTester tester) async {
+    await _pump(tester);
+
+    expect(find.byType(PlayingBars), findsNothing);
+    expect(find.text('1'), findsOneWidget);
   });
 
   testWidgets('没收藏的爱心默认不显示，看不见也点不到', (WidgetTester tester) async {

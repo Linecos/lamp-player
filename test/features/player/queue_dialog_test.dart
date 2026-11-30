@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lamp_player/src/common/widgets/album_cover.dart';
+import 'package:lamp_player/src/common/widgets/playing_bars.dart';
 import 'package:lamp_player/src/common/widgets/quick_drag.dart';
 import 'package:lamp_player/src/features/player/playback_queue.dart';
 import 'package:lamp_player/src/features/player/queue_dialog.dart';
@@ -195,6 +196,16 @@ void main() {
     final Rect row = tester.getRect(current);
     expect(row.top, greaterThanOrEqualTo(viewport.top));
     expect(row.bottom, lessThanOrEqualTo(viewport.bottom));
+  });
+
+  testWidgets('当前播放那一行是跳动的柱子', (WidgetTester tester) async {
+    await _openQueue(tester, current: 0, count: 3);
+
+    expect(
+      find.byType(PlayingBars),
+      findsOneWidget,
+      reason: '只有当前那一行是柱子，其余仍是序号',
+    );
   });
 
   testWidgets('行内封面与两行字按中线对齐', (WidgetTester tester) async {
