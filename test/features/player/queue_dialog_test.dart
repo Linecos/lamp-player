@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lamp_player/src/common/widgets/album_cover.dart';
+import 'package:lamp_player/src/common/widgets/quick_drag.dart';
 import 'package:lamp_player/src/features/player/playback_queue.dart';
 import 'package:lamp_player/src/features/player/queue_dialog.dart';
 import 'package:lamp_player/src/rust/api/model.dart';
@@ -152,16 +154,15 @@ void main() {
   testWidgets('选中高亮是圆角色块，列表左右各内缩 8', (WidgetTester tester) async {
     await _openQueue(tester, current: 0);
 
+    // 底色现在挂在 Material 上（水波纹要画在圆角里，DecoratedBox 给不了）
     final Finder highlightBox = find
         .ancestor(
           of: find.byKey(const ValueKey<String>('queue-item-0')),
-          matching: find.byType(DecoratedBox),
+          matching: find.byType(Material),
         )
         .first;
-    final BoxDecoration decoration =
-        tester.widget<DecoratedBox>(highlightBox).decoration as BoxDecoration;
     expect(
-      decoration.borderRadius,
+      tester.widget<Material>(highlightBox).borderRadius,
       BorderRadius.circular(Radii.md),
       reason: '通栏直角色块在 28 圆角的弹窗里很扎眼，也会被弹窗圆角切掉一角',
     );
@@ -194,6 +195,41 @@ void main() {
     final Rect row = tester.getRect(current);
     expect(row.top, greaterThanOrEqualTo(viewport.top));
     expect(row.bottom, lessThanOrEqualTo(viewport.bottom));
+  });
+
+  testWidgets('行内封面与两行字按中线对齐', (WidgetTester tester) async {
+    await _openQueue(tester, current: 0, count: 3);
+
+    for (int i = 0; i < 3; i += 1) {
+      final Rect row = tester.getRect(
+        find.byKey(ValueKey<String>('queue-item-$i')),
+      );
+      final Rect cover = tester.getRect(find.byType(AlbumCover).at(i));
+      final Rect title = tester.getRect(find.text('曲目 $i').first);
+      final Rect artist = tester.getRect(find.text('歌手 $i').first);
+
+      expect(cover.center.dy, closeTo(row.center.dy, 0.5), reason: '封面要在行的中线上');
+      expect(
+        (title.top + artist.bottom) / 2,
+        closeTo(row.center.dy, 1),
+        reason: '标题 + 艺术家这一块也要在中线上（原来会往上飘）',
+      );
+    }
+  });
+
+  testWidgets('拖拽改成长按序号，行尾不再有六点把手', (WidgetTester tester) async {
+    await _openQueue(tester, current: 0, count: 4);
+
+    expect(
+      find.byIcon(Icons.drag_indicator),
+      findsNothing,
+      reason: '六点把手已经撤掉，行尾只留时长和删除',
+    );
+    expect(
+      find.byWidgetPredicate((Widget w) => w is QuickDragStartListener),
+      findsNWidgets(4),
+      reason: '每行的序号都是长按把手',
+    );
   });
 
   testWidgets('弹窗底部不再放随机与循环开关', (WidgetTester tester) async {

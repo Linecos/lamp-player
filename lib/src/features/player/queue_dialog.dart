@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../common/formatters/duration.dart';
+import '../../common/widgets/quick_drag.dart';
 import '../../common/scroll/smooth_scroll.dart';
 import '../../common/widgets/album_cover.dart';
 import '../../rust/api/model.dart';
@@ -236,56 +237,58 @@ class _PlaybackQueueDialogState extends State<_PlaybackQueueDialog> {
                         key: ValueKey<String>(
                           'queue-slot-${_slotKey(tracks, index)}',
                         ),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: current
-                                // 选中底用次色容器（另一组色相），与主色的
-                                // 播放键 / 图标错开，整屏不至于只有一个颜色
-                                ? scheme.secondaryContainer.withValues(
-                                    alpha: 0.7,
-                                  )
-                                : null,
-                            // 与其它列表行一致：通栏直角色块在圆角弹窗里很扎眼
-                            borderRadius: BorderRadius.circular(Radii.md),
-                          ),
-                          child: ListTile(
+                        child: Material(
+                          // 选中底用次色容器（另一组色相），与主色的播放键 /
+                          // 图标错开，整屏不至于只有一个颜色
+                          color: current
+                              ? scheme.secondaryContainer.withValues(alpha: 0.7)
+                              : Colors.transparent,
+                          // 通栏直角色块在圆角弹窗里很扎眼
+                          borderRadius: BorderRadius.circular(Radii.md),
+                          child: InkWell(
                             key: ValueKey<String>('queue-item-$index'),
-                            selected: current,
-                            // 悬停 / 水波纹是画在最近 Material 上的墨迹，不给 shape 就是直角块，
-                            // 而下面那层选中色（DecoratedBox）反而是圆的
-                            shape: const RoundedRectangleBorder(
-                              borderRadius: BorderRadius.all(
-                                Radius.circular(Radii.md),
+                            borderRadius: BorderRadius.circular(Radii.md),
+                            hoverColor: scheme.surfaceContainerHigh,
+                            onTap: current
+                                ? null
+                                : () {
+                                    Navigator.of(context).pop();
+                                    widget.queue.jumpTo(index);
+                                    unawaited(widget.onChanged());
+                                  },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: Spacing.sm,
                               ),
-                            ),
-                            contentPadding: const EdgeInsets.only(
-                              left: Spacing.sm,
-                              right: Spacing.sm,
-                            ),
-                            // 左内边距收紧后，标题与封面之间留 12 就够，再大就白空
-                            horizontalTitleGap: 12,
-                            leading: SizedBox(
-                              // 序号 + 封面：与歌曲列表同一套（序号窄槽、封面 44）
-                              width: 24 + 44,
                               child: Row(
                                 children: <Widget>[
-                                  SizedBox(
-                                    width: 24,
-                                    child: Center(
-                                      child: current
-                                          ? Icon(
-                                              Icons.graphic_eq,
-                                              size: 18,
-                                              color: scheme.primary,
-                                            )
-                                          : Text(
-                                              '${index + 1}',
-                                              style: theme.textTheme.bodySmall
-                                                  ?.copyWith(
-                                                    color:
-                                                        scheme.onSurfaceVariant,
-                                                  ),
-                                            ),
+                                  // 序号这一格同时是长按把手：按住它就拎起这一行，
+                                  // 行尾原来那枚六点不再占位置
+                                  QuickDragStartListener(
+                                    index: index,
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.grab,
+                                      child: SizedBox(
+                                        width: 24,
+                                        child: Center(
+                                          child: current
+                                              ? Icon(
+                                                  Icons.graphic_eq,
+                                                  size: 18,
+                                                  color: scheme.primary,
+                                                )
+                                              : Text(
+                                                  '${index + 1}',
+                                                  style: theme
+                                                      .textTheme
+                                                      .bodySmall
+                                                      ?.copyWith(
+                                                        color: scheme
+                                                            .onSurfaceVariant,
+                                                      ),
+                                                ),
+                                        ),
+                                      ),
                                     ),
                                   ),
                                   AlbumCover(
@@ -294,79 +297,66 @@ class _PlaybackQueueDialogState extends State<_PlaybackQueueDialog> {
                                     radius: 12,
                                     playing: current,
                                   ),
+                                  const SizedBox(width: Spacing.sm),
+                                  // 标题 + 艺术家两行，与歌曲列表同一种排法
+                                  Expanded(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Text(
+                                          track.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodyMedium
+                                              ?.copyWith(
+                                                color: current
+                                                    ? scheme.primary
+                                                    : null,
+                                              ),
+                                        ),
+                                        Text(
+                                          trackArtist(track),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: scheme.onSurfaceVariant,
+                                              ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: Spacing.sm),
+                                  Text(
+                                    formatDuration(track.durationSecs),
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                      fontFeatures: const <FontFeature>[
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: Spacing.sm),
+                                  IconButton(
+                                    tooltip: '从队列移除',
+                                    onPressed: () =>
+                                        unawaited(_removeAt(index)),
+                                    iconSize: 18,
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 36,
+                                      height: 36,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    icon: Icon(
+                                      Icons.close,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
                                 ],
                               ),
                             ),
-                            title: Text(
-                              track.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: current ? scheme.primary : null,
-                              ),
-                            ),
-                            subtitle: Text(
-                              trackArtist(track),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                Text(
-                                  formatDuration(track.durationSecs),
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                    fontFeatures: const <FontFeature>[
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                                // 时长、拖拽柄、删除三者各自留出空隙：贴着看像一坨
-                                const SizedBox(width: Spacing.sm),
-                                ReorderableDragStartListener(
-                                  index: index,
-                                  child: MouseRegion(
-                                    cursor: SystemMouseCursors.grab,
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: Spacing.xs,
-                                        vertical: Spacing.xs,
-                                      ),
-                                      child: Icon(
-                                        Icons.drag_indicator,
-                                        size: 18,
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: '从队列移除',
-                                  onPressed: () => unawaited(_removeAt(index)),
-                                  iconSize: 18,
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 36,
-                                    height: 36,
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                  icon: Icon(
-                                    Icons.close,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            onTap: current
-                                ? null
-                                : () {
-                                    Navigator.of(context).pop();
-                                    widget.queue.jumpTo(index);
-                                    unawaited(widget.onChanged());
-                                  },
                           ),
                         ),
                       );

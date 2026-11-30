@@ -1044,6 +1044,22 @@ void main() {
     expect(listView().onReorder, isNull, reason: '搜索结果是子集，拖出来的顺序没意义');
   });
 
+  testWidgets('点播放岛上的艺术家进艺术家详情', (WidgetTester tester) async {
+    await pumpLibrary(tester, tracks: twoTracks());
+
+    // 先放一首，播放岛才有曲目
+    await tester.tap(find.text('夜航').first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('player-bar-open-artist')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('返回'), findsOneWidget, reason: '进了艺术家详情');
+    expect(find.text('林间电台'), findsWidgets);
+  });
+
   testWidgets('点专辑名跳到那张专辑的详情', (WidgetTester tester) async {
     await pumpLibrary(tester, tracks: twoTracks());
 

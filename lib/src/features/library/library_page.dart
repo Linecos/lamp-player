@@ -3155,6 +3155,7 @@ class _LibraryPageState extends State<LibraryPage>
       shuffle: _queue.shuffle,
       onCyclePlayMode: _cyclePlayMode,
       onOpenNowPlaying: () => unawaited(_openNowPlaying()),
+      onOpenArtist: _openArtistFromPlayerBar,
       // 长按播放键定位：只在当前分区有可定位列表、且确实有曲目在播时接上
       // 无条件接上：定位函数内部会判断当前分区有没有可定位列表
       onLocateCurrent: _locateCurrentTrack,

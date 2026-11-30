@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/formatters/duration.dart';
@@ -9,6 +11,7 @@ import '../../common/widgets/cover_shape.dart';
 import '../../common/widgets/slim_slider.dart';
 import '../../rust/api/model.dart';
 import '../library/library_sort.dart';
+import 'artist_picker_dialog.dart';
 import 'cover_spin.dart';
 import 'spectrum_bars.dart';
 import 'playback_mode.dart';
@@ -82,6 +85,7 @@ class PlayerBar extends StatelessWidget {
     this.shuffle = false,
     this.onCyclePlayMode,
     this.onOpenNowPlaying,
+    this.onOpenArtist,
     this.spectrum,
     this.volumePanelPeek,
   });
@@ -139,6 +143,11 @@ class PlayerBar extends StatelessWidget {
 
   /// 点封面 / 曲名打开「正在播放」页
   final VoidCallback? onOpenNowPlaying;
+
+  /// 点艺术家名跳到那位艺术家的详情；为空时副标题只是文字。
+  ///
+  /// 多艺术家（标签里用 `/` 隔开）时先弹窗选一位，和正在播放页同一套。
+  final void Function(Track track, String artist)? onOpenArtist;
 
   @override
   Widget build(BuildContext context) {
@@ -210,6 +219,7 @@ class PlayerBar extends StatelessWidget {
                         isPlaying: isPlaying,
                         isAvailable: isAvailable,
                         onOpenNowPlaying: onOpenNowPlaying,
+                        onOpenArtist: onOpenArtist,
                         spectrum: spectrum,
                       ),
                     ),
@@ -363,6 +373,44 @@ class PlayerBar extends StatelessWidget {
   }
 }
 
+/// 曲名那一块的点击区：点它打开正在播放页。
+///
+/// **不铺整块悬停底色**：那块高亮的宽度跟着歌名长短走，歌名一换它就一会儿
+/// 宽一会儿窄，看着像一块随时在变的按钮。悬停改成把歌名提亮一档（与侧栏
+/// 条目同一套做法），点击区仍是这一整块。
+class _TitleLink extends StatefulWidget {
+  const _TitleLink({required this.onTap, required this.builder});
+
+  final VoidCallback? onTap;
+  final Widget Function(BuildContext context, bool hovered) builder;
+
+  @override
+  State<_TitleLink> createState() => _TitleLinkState();
+}
+
+class _TitleLinkState extends State<_TitleLink> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: widget.onTap == null
+          ? MouseCursor.defer
+          : SystemMouseCursors.click,
+      onEnter: (PointerEnterEvent _) => setState(() => _hovered = true),
+      onExit: (PointerExitEvent _) => setState(() => _hovered = false),
+      child: InkWell(
+        key: const ValueKey<String>('player-bar-open-now-playing-title'),
+        borderRadius: BorderRadius.circular(Radii.sm),
+        hoverColor: Colors.transparent,
+        splashFactory: NoSplash.splashFactory,
+        onTap: widget.onTap,
+        child: widget.builder(context, _hovered),
+      ),
+    );
+  }
+}
+
 /// 左段：封面 + 曲名 / 艺术家，右侧是迷你频谱。
 ///
 /// 这里原来还有一句「当前歌词」预览，占掉一半宽度。歌词在正在播放页有整屏
@@ -374,6 +422,7 @@ class _PlayerBarLeft extends StatelessWidget {
     required this.isPlaying,
     required this.isAvailable,
     required this.onOpenNowPlaying,
+    this.onOpenArtist,
     this.spectrum,
   });
 
@@ -386,14 +435,87 @@ class _PlayerBarLeft extends StatelessWidget {
 
   final VoidCallback? onOpenNowPlaying;
 
+  /// 点艺术家名跳到艺术家详情（见 [PlayerBar.onOpenArtist]）
+  final void Function(Track track, String artist)? onOpenArtist;
+
   /// 封面边长
   static const double _coverSize = playerBarCoverSize;
 
   /// 频谱至少要有这么宽才画：再窄曲名会被挤成几个字，柱子也连成一条线
   static const double _spectrumMinWidth = 340;
 
-  /// 频谱宽度上限：再宽就成了半条播放条，和「迷你」两字不搭
-  static const double _spectrumMaxWidth = 240;
+  /// 频谱宽度上限：再宽就成了半条播放条，和「迷你」两字不搭。
+  ///
+  /// 从 240 收到 160、柱子也减到 16 根：这段宽度是从歌名那里借来的，
+  /// 之前歌名稍长就被截断，而频谱本身少画几根柱子看不出区别。
+  static const double _spectrumMaxWidth = 160;
+
+  /// 副标题那一行：能点就做成链接（跳到这位艺术家的详情）。
+  ///
+  /// 外层那个 InkWell 是「打开正在播放页」，这里是内层、命中优先——点歌名
+  /// 仍然走外层，点艺术家才跳走。
+  Widget _artistLine(
+    BuildContext context,
+    ColorScheme scheme,
+    String subtitle,
+  ) {
+    final Widget text = Text(
+      subtitle,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.bodySmall
+          ?.copyWith(color: scheme.onSurfaceVariant),
+    );
+    final Track? current = track;
+    final void Function(Track track, String artist)? open = onOpenArtist;
+    if (current == null || open == null) {
+      return text;
+    }
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: InkWell(
+        key: const ValueKey<String>('player-bar-open-artist'),
+        // 圆角不能取 Radii.xs(16)：那一档是给卡片用的，套在二十来像素高的
+        // 一行字上就成了胶囊，弧线直接切进字里。8 才是这种小块该有的角
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: scheme.onSurface.withValues(alpha: 0.08),
+        onTap: () => unawaited(_openArtist(context, current, open)),
+        // 左右各留 8、上下 2：高亮框比文字宽出一圈，字才不会被圆角啃掉。
+        // 再给一个最小宽度，短名字也不会缩成一小坨
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 72),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Spacing.xs,
+              vertical: 2,
+            ),
+            child: Align(alignment: Alignment.centerLeft, child: text),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 多艺术家（标签里用 `/` 隔开）先弹窗选一位：直接跳只会落到
+  /// 「A/B」这个并不存在的合体艺术家上。与正在播放页同一套规则。
+  Future<void> _openArtist(
+    BuildContext context,
+    Track track,
+    void Function(Track track, String artist) open,
+  ) async {
+    final List<String> artists = splitTrackArtists(track);
+    if (artists.length <= 1) {
+      open(track, artists.isEmpty ? trackArtist(track) : artists.first);
+      return;
+    }
+    final String? picked = await showArtistPickerDialog(
+      context,
+      artists: artists,
+    );
+    if (picked != null) {
+      open(track, picked);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -410,13 +532,9 @@ class _PlayerBarLeft extends StatelessWidget {
     final Widget titleBlock = Align(
       alignment: Alignment.centerLeft,
       widthFactor: 1,
-      child: InkWell(
-        key: const ValueKey<String>('player-bar-open-now-playing-title'),
-        borderRadius: BorderRadius.circular(Radii.sm),
-        hoverColor: scheme.onSurface.withValues(alpha: 0.08),
+      child: _TitleLink(
         onTap: current == null ? null : onOpenNowPlaying,
-        // Align 让高亮收缩到文字块大小，而不是整行高度
-        child: Padding(
+        builder: (BuildContext context, bool hovered) => Padding(
           padding: const EdgeInsets.symmetric(
             horizontal: Spacing.xs,
             vertical: Spacing.xs,
@@ -429,17 +547,12 @@ class _PlayerBarLeft extends StatelessWidget {
                 current?.title ?? '尚未播放',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall,
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: hovered && current != null ? scheme.primary : null,
                 ),
               ),
+              const SizedBox(height: 2),
+              _artistLine(context, scheme, subtitle),
             ],
           ),
         ),
@@ -451,7 +564,7 @@ class _PlayerBarLeft extends StatelessWidget {
         final double width = constraints.maxWidth;
         final bool showSpectrum = bands != null && width >= _spectrumMinWidth;
         // 频谱宽度：窗口很宽时也封顶，否则会拉成半条播放条，「迷你」就没了
-        final double barsWidth = math.min(_spectrumMaxWidth, width * 0.45);
+        final double barsWidth = math.min(_spectrumMaxWidth, width * 0.32);
         // 曲名宽度上限：把封面、两侧间距、频谱和频谱两侧各 12 的留白都扣掉，
         // 长标题在这之前就省略，免得把频谱挤扁
         final double titleMax = math.max(
@@ -546,7 +659,10 @@ class _PlayerBarLeft extends StatelessWidget {
                       height: 24,
                       barWidth: 3,
                       gap: 3,
-                      // 铺满这块：柱子按可用宽度均分，24 段全用上
+                      // 16 根就够看出来在动；段数由 `_pool` 按组取峰值压下来，
+                      // 省下的宽度还给了歌名
+                      barCount: 16,
+                      // 铺满这块：柱子按可用宽度均分
                       stretch: true,
                       minBar: 2,
                     ),

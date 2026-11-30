@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show HardwareKeyboard;
 
 import '../../../common/formatters/duration.dart';
 import '../../../common/widgets/album_cover.dart';
+import '../../../common/widgets/quick_drag.dart';
 import '../../../rust/api/model.dart';
 import '../../player/player_bar.dart';
 import '../library_sort.dart';
@@ -451,7 +452,7 @@ class _TrackRow extends StatelessWidget {
     if (drag == null || selectionMode) {
       return cell;
     }
-    return _QuickDragStartListener(
+    return QuickDragStartListener(
       index: drag,
       child: MouseRegion(cursor: SystemMouseCursors.grab, child: cell),
     );
@@ -696,22 +697,6 @@ class _HoverRow extends StatefulWidget {
 
   @override
   State<_HoverRow> createState() => _HoverRowState();
-}
-
-/// 长按拖动，但比系统默认的 500ms 短一点。
-///
-/// 序号那一格只有 32 宽，按住半秒才有反应会让人以为没点上；340ms 既跟手，
-/// 又不至于像点击一样误触。`ReorderableDelayedDragStartListener` 写死了
-/// `kLongPressTimeout`，只能自己换掉它用的识别器。
-class _QuickDragStartListener extends ReorderableDragStartListener {
-  const _QuickDragStartListener({required super.index, required super.child});
-
-  /// 按住多久开始拖
-  static const Duration delay = Duration(milliseconds: 340);
-
-  @override
-  MultiDragGestureRecognizer createRecognizer() =>
-      DelayedMultiDragGestureRecognizer(delay: delay);
 }
 
 class _HoverRowState extends State<_HoverRow> {

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lamp_player/src/common/widgets/album_cover.dart';
 import 'package:lamp_player/src/common/widgets/cover_shape.dart';
@@ -84,6 +85,7 @@ Future<void> _pumpBar(
   LoopMode repeat = LoopMode.off,
   bool shuffle = false,
   VoidCallback? onOpenNowPlaying,
+  void Function(Track track, String artist)? onOpenArtist,
   ValueListenable<List<double>>? spectrum,
 }) async {
   tester.view.physicalSize = Size(width, 600);
@@ -117,6 +119,7 @@ Future<void> _pumpBar(
             repeat: repeat,
             shuffle: shuffle,
             onOpenNowPlaying: onOpenNowPlaying,
+            onOpenArtist: onOpenArtist,
             spectrum: spectrum,
           ),
         ),
@@ -564,7 +567,12 @@ void main() {
     final Finder titleArea = find.byKey(
       const ValueKey<String>('player-bar-open-now-playing-title'),
     );
-    expect(tester.widget<InkWell>(titleArea).hoverColor, isNotNull);
+    // 不再铺那块跟着歌名长短变宽变窄的高亮
+    expect(
+      tester.widget<InkWell>(titleArea).hoverColor,
+      Colors.transparent,
+      reason: '悬停改成把歌名提亮一档，不铺整块底色',
+    );
 
     await tester.tap(find.descendant(of: titleArea, matching: find.text('夜航')));
     await tester.pump();
@@ -722,14 +730,13 @@ void main() {
       expect(bars.height, 24);
       expect(
         bars.width,
-        greaterThan(150),
-        reason: '要占满空出来的那半块，而不是原来 46px 的小窄条',
+        lessThanOrEqualTo(160),
+        reason: '频谱封顶 160：这块宽度是从歌名那里借来的',
       );
-      expect(
-        tester.widget<SpectrumBars>(spectrum).stretch,
-        isTrue,
-        reason: '铺满模式：柱子按可用宽度均分，24 段全用上',
-      );
+      expect(bars.width, greaterThan(120), reason: '别缩成原来 46px 的小窄条');
+      final SpectrumBars barsWidget = tester.widget<SpectrumBars>(spectrum);
+      expect(barsWidget.stretch, isTrue, reason: '铺满模式：柱子按可用宽度均分');
+      expect(barsWidget.barCount, 16, reason: '柱子从 24 根减到 16 根，省下的宽度还给歌名');
 
       // 两侧留白要相当：左边距 = 曲名文字到频谱，右边距 = 频谱到三键。
       // 按固定对半分的时候频谱被顶到右缘（左 170 / 右 25），看着像贴着
@@ -747,6 +754,24 @@ void main() {
         lessThan(20),
         reason: '左 $leftGap / 右 $rightGap，频谱要在空白里居中',
       );
+    });
+
+    testWidgets('频谱让出的宽度给了歌名：短名字不再被截断', (WidgetTester tester) async {
+      final ValueNotifier<List<double>> bands = ValueNotifier<List<double>>(
+        List<double>.filled(24, 0.5),
+      );
+      addTearDown(bands.dispose);
+
+      await _pumpBar(
+        tester,
+        track: sampleTrack(title: 'Afterglow', artist: 'Myuk'),
+        spectrum: bands,
+      );
+
+      final RenderParagraph title = tester.renderObject<RenderParagraph>(
+        find.text('Afterglow'),
+      );
+      expect(title.didExceedMaxLines, isFalse, reason: '这个长度不该再被省略号切掉');
     });
 
     testWidgets('窄窗口不画频谱，曲名占满整块', (WidgetTester tester) async {
@@ -811,6 +836,67 @@ void main() {
         reason: '`1:00:00` 那一档也得塞得进定宽，不能溢出',
       );
     });
+  });
+
+  testWidgets('点艺术家名跳走，点歌名仍然是打开正在播放页', (WidgetTester tester) async {
+    final List<String> opened = <String>[];
+    int nowPlaying = 0;
+    await _pumpBar(
+      tester,
+      track: sampleTrack(title: '夜航', artist: '林间电台'),
+      isAvailable: true,
+      onOpenArtist: (Track track, String artist) => opened.add(artist),
+      onOpenNowPlaying: () => nowPlaying += 1,
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('player-bar-open-artist')),
+    );
+    await tester.pumpAndSettle();
+    expect(opened, <String>['林间电台']);
+    expect(nowPlaying, 0, reason: '点艺术家不该顺带打开播放页');
+
+    await tester.tap(find.text('夜航'));
+    await tester.pumpAndSettle();
+    expect(nowPlaying, 1, reason: '点歌名仍然打开正在播放页');
+    expect(opened, hasLength(1));
+  });
+
+  testWidgets('艺术家高亮比文字宽出一圈，不是贴字的胶囊', (WidgetTester tester) async {
+    await _pumpBar(
+      tester,
+      track: sampleTrack(title: '夜航', artist: 'Dagames'),
+      onOpenArtist: (Track track, String artist) {},
+    );
+
+    final Finder box = find.byKey(
+      const ValueKey<String>('player-bar-open-artist'),
+    );
+    final Rect hit = tester.getRect(box);
+    final Rect text = tester.getRect(find.text('Dagames'));
+    expect(
+      text.left - hit.left,
+      greaterThanOrEqualTo(6),
+      reason: '左边要留出内边距，圆角才不会切进字里',
+    );
+    expect(hit.right - text.right, greaterThanOrEqualTo(6));
+
+    final InkWell ink = tester.widget<InkWell>(box);
+    final BorderRadius radius = ink.borderRadius! as BorderRadius;
+    expect(radius.topLeft.x, lessThanOrEqualTo(10), reason: '16 的角套在一行字上就成了胶囊');
+  });
+
+  testWidgets('没有曲目时副标题只是文字，不给点', (WidgetTester tester) async {
+    await _pumpBar(
+      tester,
+      isAvailable: true,
+      onOpenArtist: (Track track, String artist) {},
+    );
+
+    expect(
+      find.byKey(const ValueKey<String>('player-bar-open-artist')),
+      findsNothing,
+    );
   });
 }
 

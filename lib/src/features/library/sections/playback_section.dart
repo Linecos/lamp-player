@@ -542,6 +542,17 @@ extension _PlaybackSection on _LibraryPageState {
         });
   }
 
+  /// 播放岛点歌手：切到「艺术家」分区并进该艺术家的详情。
+  ///
+  /// 播放岛就压在曲库页上，没有要退的路由，所以不 pop。
+  void _openArtistFromPlayerBar(Track track, String artist) {
+    _jumpToDetail(
+      section: LibrarySection.artists,
+      pop: false,
+      select: () => _selectedArtist = artist,
+    );
+  }
+
   /// 正在播放页点歌手：退出播放页，切到「艺术家」分区并进该艺术家的详情。
   void _openArtistFromNowPlaying(Track track, String artist) {
     _jumpToDetail(
