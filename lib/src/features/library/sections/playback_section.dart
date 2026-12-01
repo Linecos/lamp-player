@@ -1013,8 +1013,7 @@ extension _PlaybackSection on _LibraryPageState {
         case TrackContextAction.removeFromLibrary:
           unawaited(_removeSelected());
         // 单文件操作：批量菜单里不出现，真被调用到就忽略
-        case TrackContextAction.revealInExplorer:
-        case TrackContextAction.copyPath:
+        case TrackContextAction.removeFromPlaylist:
         case TrackContextAction.editMetadata:
         case TrackContextAction.openWithMusicTag:
           break;
@@ -1037,10 +1036,9 @@ extension _PlaybackSection on _LibraryPageState {
         unawaited(_computeReplayGainFor(<Track>[track]));
       case TrackContextAction.removeFromLibrary:
         unawaited(_removeTrackFromLibrary(track));
-      case TrackContextAction.revealInExplorer:
-        unawaited(_revealInExplorer(track));
-      case TrackContextAction.copyPath:
-        unawaited(_copyPath(track));
+      // 由行自己消化（歌单详情注入的 onRemove），到不了这里
+      case TrackContextAction.removeFromPlaylist:
+        break;
       case TrackContextAction.editMetadata:
         unawaited(_editTrackMetadata(track));
       case TrackContextAction.openWithMusicTag:

@@ -48,10 +48,13 @@ void main() {
 
     expect(find.text('加入歌单…'), findsOneWidget);
     expect(find.text('隐藏歌曲'), findsOneWidget);
-    // 位置：排在「加入歌单…」之后、「在资源管理器中显示」之前，即第一组内
+    // 文件系统那两项搬去数据编辑页的「存储信息」卡了，菜单里不该再有
+    expect(find.text('在资源管理器中显示'), findsNothing);
+    expect(find.text('复制文件路径'), findsNothing);
+    // 位置：排在「加入歌单…」之后、「修改元数据…」之前，即恰好收掉歌单那一组的末尾
     final double removeY = tester.getCenter(find.text('隐藏歌曲')).dy;
     expect(removeY, greaterThan(tester.getCenter(find.text('加入歌单…')).dy));
-    expect(removeY, lessThan(tester.getCenter(find.text('在资源管理器中显示')).dy));
+    expect(removeY, lessThan(tester.getCenter(find.text('修改元数据…')).dy));
 
     await tester.tap(find.text('隐藏歌曲'));
     await tester.pumpAndSettle();

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1366,9 +1367,15 @@ void main() {
     // 弹窗里第一行（拼音序）是潮汐
     expect(find.text('潮汐'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('更多操作'));
+    // 移除在右键菜单里（行尾不再有三点按钮）
+    final TestGesture gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await gesture.down(tester.getCenter(find.text('潮汐')));
+    await gesture.up();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey<String>('track-menu-remove')));
+    await tester.tap(find.text('从歌单中移除'));
     await tester.pumpAndSettle();
 
     expect(find.text('歌单还是空的'), findsOneWidget);

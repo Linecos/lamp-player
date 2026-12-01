@@ -12,6 +12,10 @@ import '../../player/player_bar.dart';
 import 'lyrics_editor_dialog.dart';
 import '../../../theme/tokens.dart';
 
+/// 「存储信息」那张卡的标题：卡片内容和「哪张卡带文件操作按钮」都认它，
+/// 改文案时只要动这一处
+const String _storageCardTitle = '存储信息';
+
 /// 「编辑音频信息」区块：占据曲库页右侧整块内容区（与历史 / 专辑分区同级），
 /// 不是弹窗。左上角返回箭头回到进入前的分区。
 ///
@@ -36,6 +40,8 @@ class TrackMetadataPane extends StatefulWidget {
     required this.onSave,
     required this.onClose,
     this.onProbeChannels,
+    this.onRevealInExplorer,
+    this.onCopyPath,
   });
 
   /// 音频文件绝对路径：标题下面显示文件名，完整路径放 tooltip
@@ -79,6 +85,12 @@ class TrackMetadataPane extends StatefulWidget {
 
   /// 返回（不保存）
   final VoidCallback onClose;
+
+  /// 在资源管理器里选中这个文件；为空时「存储信息」卡右上角不显示这枚按钮
+  final VoidCallback? onRevealInExplorer;
+
+  /// 把完整路径复制到剪贴板；为空时不显示
+  final VoidCallback? onCopyPath;
 
   @override
   State<TrackMetadataPane> createState() => TrackMetadataPaneState();
@@ -802,7 +814,7 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
             ],
           ),
           (
-            '存储信息',
+            _storageCardTitle,
             Icons.save_outlined,
             <(String, String)>[
               ('文件格式', formatFileFormat(track.path)),
@@ -833,11 +845,57 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
                 in groups)
               SizedBox(
                 width: cardWidth,
-                child: _infoCard(theme, scheme, title, icon, rows),
+                child: _infoCard(
+                  theme,
+                  scheme,
+                  title,
+                  icon,
+                  rows,
+                  // 文件系统那两个动作只对「存储信息」有意义：它讲的就是
+                  // 这条记录对应磁盘上哪个文件
+                  trailing: title == _storageCardTitle
+                      ? _storageActions()
+                      : null,
+                ),
               ),
           ],
         );
       },
+    );
+  }
+
+  /// 「存储信息」卡右上角两枚小按钮：在资源管理器中显示 / 复制路径。
+  ///
+  /// 这两个动作从列表的右键菜单搬过来的：右键只剩整曲操作（播放、队列、收藏、
+  /// 歌单），「这个文件在哪」放到讲文件的那张卡上。
+  Widget _storageActions() {
+    final VoidCallback? reveal = widget.onRevealInExplorer;
+    final VoidCallback? copy = widget.onCopyPath;
+    if (reveal == null && copy == null) {
+      return const SizedBox.shrink();
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (reveal != null)
+          IconButton(
+            key: const ValueKey<String>('metadata-reveal'),
+            tooltip: '在资源管理器中显示',
+            onPressed: reveal,
+            icon: const Icon(Icons.folder_open),
+            iconSize: 18,
+            visualDensity: VisualDensity.compact,
+          ),
+        if (copy != null)
+          IconButton(
+            key: const ValueKey<String>('metadata-copy-path'),
+            tooltip: '复制文件路径',
+            onPressed: copy,
+            icon: const Icon(Icons.copy),
+            iconSize: 18,
+            visualDensity: VisualDensity.compact,
+          ),
+      ],
     );
   }
 
@@ -846,8 +904,9 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
     ColorScheme scheme,
     String title,
     IconData icon,
-    List<(String, String)> rows,
-  ) {
+    List<(String, String)> rows, {
+    Widget? trailing,
+  }) {
     return Container(
       key: ValueKey<String>('metadata-info-$title'),
       padding: const EdgeInsets.fromLTRB(
@@ -874,6 +933,7 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
                   fontWeight: FontWeight.w600,
                 ),
               ),
+              if (trailing != null) ...<Widget>[const Spacer(), trailing],
             ],
           ),
           const SizedBox(height: 2),

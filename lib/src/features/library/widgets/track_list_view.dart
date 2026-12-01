@@ -23,8 +23,10 @@ enum TrackContextAction {
 
   /// 隐藏歌曲：移出曲库并记入隐藏列表，扫描时跳过；不删文件、不打断播放
   removeFromLibrary,
-  revealInExplorer,
-  copyPath,
+
+  /// 从当前歌单移除这一首：只有歌单详情传了 `onRemove` 才会出现，由行自己
+  /// 消化（页面层不认这个动作）
+  removeFromPlaylist,
 
   /// 用外部 MusicTag 编辑这首的标签
   openWithMusicTag,
@@ -102,7 +104,7 @@ class TrackListView extends StatefulWidget {
   /// 需要短暂强调的那一行（定位完成后用它给个视觉落点）
   final String? flashPath;
 
-  /// 提供后在行尾显示「更多」菜单，用于从歌单移除等操作。
+  /// 提供后右键菜单出现「从歌单中移除」（只歌单详情传）。
   final ValueChanged<Track>? onRemove;
 
   /// 已收藏的路径集合，用于绘制爱心状态。
@@ -334,7 +336,7 @@ class _TrackRow extends StatelessWidget {
       return;
     }
     // 右键落在勾选行上、且勾了不止一首：这一菜单对整批生效。
-    // 「在资源管理器显示 / 复制路径 / MusicTag」是单文件操作，批量时不出。
+    // 「修改元数据 / MusicTag」是单文件操作，批量时不出。
     final bool batch = selectionMode && selected && selectedCount > 1;
     final String count = '$selectedCount 首';
     final RenderBox overlay =
@@ -383,21 +385,28 @@ class _TrackRow extends StatelessWidget {
           Icons.graphic_eq,
           batch ? '计算 ReplayGain（$count）…' : '计算 ReplayGain…',
         ),
-        _menuItem(
-          TrackContextAction.removeFromLibrary,
-          batch && inPlaylist
-              ? Icons.playlist_remove
-              : Icons.visibility_off_outlined,
-          batch ? (inPlaylist ? '从歌单移除 $count' : '隐藏所选 $count') : '隐藏歌曲',
-        ),
-        if (!batch) ...<PopupMenuEntry<TrackContextAction>>[
-          const PopupMenuDivider(),
+        // 移除 / 隐藏。批量与单首在歌单里的语义不同：
+        // - 非歌单：从曲库隐藏（打 hidden 标记）
+        // - 歌单里：只从这张歌单移出，曲库记录留着
+        if (batch)
           _menuItem(
-            TrackContextAction.revealInExplorer,
-            Icons.folder_open,
-            '在资源管理器中显示',
+            TrackContextAction.removeFromLibrary,
+            inPlaylist ? Icons.playlist_remove : Icons.visibility_off_outlined,
+            inPlaylist ? '从歌单移除 $count' : '隐藏所选 $count',
+          )
+        else if (onRemove != null)
+          _menuItem(
+            TrackContextAction.removeFromPlaylist,
+            Icons.playlist_remove,
+            '从歌单中移除',
+          )
+        else
+          _menuItem(
+            TrackContextAction.removeFromLibrary,
+            Icons.visibility_off_outlined,
+            '隐藏歌曲',
           ),
-          _menuItem(TrackContextAction.copyPath, Icons.copy, '复制文件路径'),
+        if (!batch) ...<PopupMenuEntry<TrackContextAction>>[
           const PopupMenuDivider(),
           // 铅笔（等价于 mdi:pencil）：这一项是「改」而不是「看」
           _menuItem(TrackContextAction.editMetadata, Icons.edit, '修改元数据…'),
@@ -409,9 +418,16 @@ class _TrackRow extends StatelessWidget {
         ],
       ],
     );
-    if (chosen != null) {
-      onContextAction?.call(chosen);
+    if (chosen == null) {
+      return;
     }
+    // 「从歌单移除」是行自带的回调（歌单详情注入），页面层不认这个动作：
+    // 交给页面的话会落到 switch 的兜底分支上，点了没反应
+    if (chosen == TrackContextAction.removeFromPlaylist) {
+      onRemove?.call();
+      return;
+    }
+    onContextAction?.call(chosen);
   }
 
   PopupMenuItem<TrackContextAction> _menuItem(
@@ -601,51 +617,12 @@ class _TrackRow extends StatelessWidget {
                   if (showAlbum) const SizedBox(width: 16),
                   if (showAlbum)
                     Expanded(flex: 2, child: _albumCell(scheme, secondary)),
-                  // 行尾从左到右：更多（只歌单详情有）→ 爱心 → 时长。
-                  // 时长钉在最右边，整列数字扫起来是齐的
-                  if (onRemove != null)
-                    SizedBox(
-                      width: 40,
-                      child: MenuAnchor(
-                        // 菜单往左开，不然会顶出窗口
-                        style: const MenuStyle(
-                          alignment: AlignmentDirectional.bottomEnd,
-                        ),
-                        alignmentOffset: const Offset(0, Spacing.xxs),
-                        menuChildren: <Widget>[
-                          MenuItemButton(
-                            key: const ValueKey<String>('track-menu-remove'),
-                            leadingIcon: Icon(
-                              Icons.playlist_remove,
-                              size: 18,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                            onPressed: onRemove,
-                            child: const Text('从歌单中移除'),
-                          ),
-                        ],
-                        builder:
-                            (
-                              BuildContext context,
-                              MenuController controller,
-                              Widget? child,
-                            ) => IconButton(
-                              tooltip: '更多操作',
-                              icon: Icon(
-                                Icons.more_vert,
-                                size: 20,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                              onPressed: () => controller.isOpen
-                                  ? controller.close()
-                                  : controller.open(),
-                            ),
-                      ),
-                    ),
-                  // **已收藏的常亮**：扫列表时要能看出哪些收了；没收藏的才只在
-                  // 悬停这一行时淡入。看不见时 `IgnorePointer` 让点击穿过去
+                  // 行尾从左到右：爱心 → 时长。时长钉在最右边，整列数字扫起来
+                  // 是齐的；「从歌单移除」这类整行操作都在右键菜单里
                   if (onToggleFavorite != null)
                     const SizedBox(width: Spacing.xs),
+                  // **已收藏的常亮**：扫列表时要能看出哪些收了；没收藏的才只在
+                  // 悬停这一行时淡入。看不见时 `IgnorePointer` 让点击穿过去
                   if (onToggleFavorite != null)
                     SizedBox(
                       width: 40,

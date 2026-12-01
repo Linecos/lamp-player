@@ -67,6 +67,8 @@ Future<void> _open(
   VoidCallback? onClose,
   Track? track,
   Future<int?> Function()? onProbeChannels,
+  VoidCallback? onRevealInExplorer,
+  VoidCallback? onCopyPath,
   double height = 1000,
 }) async {
   tester.view.physicalSize = const Size(1400, 1200);
@@ -96,6 +98,8 @@ Future<void> _open(
               onPickCover: onPickCover ?? () async => null,
               onSave: onSave ?? (MetadataDraft draft) async {},
               onClose: onClose ?? () {},
+              onRevealInExplorer: onRevealInExplorer,
+              onCopyPath: onCopyPath,
             ),
           ),
         ),
@@ -458,6 +462,49 @@ void main() {
     expect(find.text('55.64 MB'), findsOneWidget);
     // 测试里的路径不存在：文件时间读不到、增益没分析过，都显示「—」
     expect(find.text('—'), findsWidgets);
+  });
+
+  testWidgets('存储信息卡上有「在资源管理器显示 / 复制路径」，点了走回调', (WidgetTester tester) async {
+    int reveals = 0;
+    int copies = 0;
+    await _open(
+      tester,
+      onRevealInExplorer: () => reveals += 1,
+      onCopyPath: () => copies += 1,
+    );
+    await tester.pump();
+
+    // 这两件事从列表右键菜单搬过来的：菜单只剩整曲操作，「文件在哪」归这张卡
+    final Finder reveal = find.byKey(const ValueKey<String>('metadata-reveal'));
+    final Finder copy = find.byKey(
+      const ValueKey<String>('metadata-copy-path'),
+    );
+    expect(reveal, findsOneWidget);
+    expect(copy, findsOneWidget);
+
+    // 落在「存储信息」那张卡的标题行里，不是其它卡
+    final Rect card = tester.getRect(
+      find.byKey(const ValueKey<String>('metadata-info-存储信息')),
+    );
+    expect(card.contains(tester.getCenter(reveal)), isTrue);
+    expect(card.contains(tester.getCenter(copy)), isTrue);
+
+    await tester.tap(reveal);
+    await tester.tap(copy);
+    await tester.pump();
+    expect(reveals, 1);
+    expect(copies, 1);
+  });
+
+  testWidgets('没有回调时不显示这两枚按钮', (WidgetTester tester) async {
+    await _open(tester);
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey<String>('metadata-reveal')), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('metadata-copy-path')),
+      findsNothing,
+    );
   });
 
   testWidgets('探测不到声道数时不崩，显示未知', (WidgetTester tester) async {

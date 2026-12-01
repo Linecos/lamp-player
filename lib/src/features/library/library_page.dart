@@ -3351,6 +3351,10 @@ class _LibraryPageState extends State<LibraryPage>
       onPickCover: _pickMetadataCover,
       onSave: (MetadataDraft draft) => _saveMetadata(track, draft),
       onClose: _closeMetadataEditor,
+      // 文件系统那两件事原本在列表右键菜单里，现在收进这个页面：
+      // 右键菜单只剩整曲操作，「我的文件在哪」属于「这条记录对应哪个文件」
+      onRevealInExplorer: () => unawaited(_revealInExplorer(track)),
+      onCopyPath: () => unawaited(_copyPath(track)),
     );
   }
 
