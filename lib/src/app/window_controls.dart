@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:window_manager/window_manager.dart';
 
 /// 窗口控制能力。
@@ -21,6 +22,12 @@ abstract interface class WindowControls {
 
   /// 开始拖动窗口（按住标题栏时调用）
   Future<void> startDragging();
+
+  /// 改窗口标题。
+  ///
+  /// 任务栏悬停卡片的抬头就是窗口标题，所以这里换成正在播放的曲目；
+  /// 没有曲目时换回应用名。
+  Future<void> setTitle(String title);
 
   /// 最大化状态的变化流（含 `Win+↑`、拖到屏幕顶边等系统操作）。
   ///
@@ -71,6 +78,16 @@ class WindowManagerControls implements WindowControls {
 
   @override
   Future<void> startDragging() => windowManager.startDragging();
+
+  @override
+  Future<void> setTitle(String title) async {
+    try {
+      await windowManager.setTitle(title);
+    } catch (error) {
+      // 测试宿主 / 插件没接上：标题保持原样即可，不影响播放
+      debugPrint('窗口标题同步失败：$error');
+    }
+  }
 }
 
 /// 把 `window_manager` 的窗口事件翻译成最大化状态流。

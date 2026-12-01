@@ -42,14 +42,20 @@ class TaskbarManager {
   void CreateIcons();
   HICON MakeIcon(int kind, bool paused);
 
-  /// 换 / 撤任务栏预览图：有封面时悬停看到的是方形封面，没有就退回窗口截图
+  /// 换 / 撤任务栏预览图。没有封面时交占位图（应用图标），**不**关图标化表示：
+  /// 这两个 DWM 属性关掉之后再打开不生效，卡片会一直退回窗口截图（宽条）
   void SetCover(const std::vector<uint8_t>& bytes);
   void ClearCover();
-  void SetIconicPreview(bool enabled);
 
-  /// 把封面中心裁成正方、铺满 [width]×[height] 位图（调用方传正方形尺寸），
-  /// 返回的 HBITMAP 归调用方 DeleteObject
-  HBITMAP RenderCover(int width, int height);
+  /// 打开图标化表示。只在 `Init` 调一次：先关再开会让 DWM 一直用窗口截图
+  void EnableIconicPreview();
+
+  /// 换 / 撤封面后让 DWM 丢掉手上的旧图，并立刻补一张新的
+  void PushBitmaps();
+
+  /// 画一张 [width]×[height] 的位图：底色铺满，封面（没有则应用图标）按这块
+  /// 区域的比例从中心裁一块铺上去。返回的 HBITMAP 归调用方 DeleteObject
+  HBITMAP RenderCanvas(int width, int height);
 
   HWND hwnd_ = nullptr;
   ITaskbarList3* taskbar_list_ = nullptr;
@@ -57,6 +63,12 @@ class TaskbarManager {
 
   /// 当前曲目的封面（DWM 只在收到 WM_DWMSENDICONIC* 时才要位图，所以留一份原图）
   std::unique_ptr<Gdiplus::Bitmap> cover_;
+
+  /// DWM 最后一次请求缩略图时给的上限（宽 / 高）。出图必须按它来：超过这个
+  /// 尺寸 `DwmSetIconicThumbnail` 会返回 E_INVALIDARG（200×200 对 179 高的框
+  /// 就是这样被拒的）。0 表示还没收到过请求
+  int thumb_max_width_ = 0;
+  int thumb_max_height_ = 0;
 
   /// `RegisterWindowMessage("TaskbarButtonCreated")` 的返回值，0 表示注册失败
   UINT wm_taskbar_button_created_ = 0;

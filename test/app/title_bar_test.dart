@@ -65,6 +65,16 @@ class FakeWindowControls implements WindowControls {
     }
     dragCalls += 1;
   }
+
+  @override
+  Future<void> setTitle(String title) async {
+    if (failAll) {
+      throw StateError('不可用');
+    }
+    title_ = title;
+  }
+
+  String? title_;
 }
 
 const ValueKey<String> _minimizeKey = ValueKey<String>('window-minimize');

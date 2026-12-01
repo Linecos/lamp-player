@@ -3,10 +3,10 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lamp_player/src/app/window_controls.dart';
 import 'package:lamp_player/src/common/widgets/toast_pill.dart';
 import 'package:lamp_player/src/app/session_store.dart';
 import 'package:lamp_player/src/features/library/library_revision.dart';
@@ -1060,6 +1060,26 @@ void main() {
     expect(find.text('林间电台'), findsWidgets);
   });
 
+  testWidgets('播放时窗口标题换成曲名', (WidgetTester tester) async {
+    final _TitleRecordingControls controls = _TitleRecordingControls();
+    await pumpLibrary(
+      tester,
+      playback: FakePlaybackService(isAvailable: true, durationSecs: 180),
+      windowControls: controls,
+      tracks: <Track>[
+        sampleTrack(title: '夜航', album: '甲', path: '/music/夜航.mp3'),
+        sampleTrack(title: '潮汐', album: '乙', path: '/music/潮汐.mp3'),
+      ],
+    );
+
+    // 任务栏悬停卡片的抬头就是窗口标题：没曲目时保持应用名
+    expect(controls.titles, isEmpty);
+
+    await tester.tap(find.text('夜航').first);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(controls.titles, <String>['夜航']);
+  });
+
   testWidgets('点专辑名跳到那张专辑的详情', (WidgetTester tester) async {
     await pumpLibrary(tester, tracks: twoTracks());
 
@@ -1150,4 +1170,30 @@ void main() {
     expect(topOf('C 曲'), lessThan(topOf('A 曲')));
     expect(topOf('A 曲'), lessThan(topOf('B 曲')));
   });
+}
+
+/// 只记窗口标题的假实现（`WindowControls` 其余方法都不关心）
+class _TitleRecordingControls implements WindowControls {
+  final List<String> titles = <String>[];
+
+  @override
+  Future<void> setTitle(String title) async => titles.add(title);
+
+  @override
+  Future<void> minimize() async {}
+
+  @override
+  Future<bool> toggleMaximize() async => false;
+
+  @override
+  Future<bool> isMaximized() async => false;
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<void> startDragging() async {}
+
+  @override
+  Stream<bool> get maximizeChanges => const Stream<bool>.empty();
 }

@@ -355,8 +355,9 @@ extension _PlaybackSection on _LibraryPageState {
         visible: track != null,
       ),
     );
-    // 悬停预览换成方形封面（没封面就退回窗口截图）
+    // 悬停预览换成方形封面；同一处顺手把悬停卡片的抬头换成曲名
     _syncTaskbarCover(track);
+    _syncWindowTitle(track);
     // 托盘菜单同步：无曲目时播放项禁用，播放中显示「暂停」
     unawaited(
       widget.trayController?.updatePlayback(
@@ -395,6 +396,21 @@ extension _PlaybackSection on _LibraryPageState {
         _isPlaying ? MediaSessionState.playing : MediaSessionState.paused,
       ),
     );
+  }
+
+  /// 把窗口标题换成正在播放的曲目（任务栏悬停卡片的抬头就是它）。
+  ///
+  /// 没曲目时退回应用名。只在真的变化时调用：`setTitle` 会走一遍平台通道，
+  /// 没必要每次暂停 / 恢复都来一次。
+  void _syncWindowTitle(Track? track) {
+    final String title = track == null || track.title.trim().isEmpty
+        ? 'Lamp Player'
+        : track.title;
+    if (title == _windowTitle) {
+      return;
+    }
+    _windowTitle = title;
+    unawaited(_windowControls.setTitle(title));
   }
 
   /// 把当前曲目的封面推给任务栏悬停预览（方形封面）。

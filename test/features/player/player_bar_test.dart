@@ -882,7 +882,7 @@ void main() {
     expect(hit.right - text.right, greaterThanOrEqualTo(6));
 
     final InkWell ink = tester.widget<InkWell>(box);
-    final BorderRadius radius = ink.borderRadius! as BorderRadius;
+    final BorderRadius radius = ink.borderRadius!;
     expect(radius.topLeft.x, lessThanOrEqualTo(10), reason: '16 的角套在一行字上就成了胶囊');
   });
 

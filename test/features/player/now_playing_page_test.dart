@@ -2048,8 +2048,14 @@ class _FakeWindowControls implements WindowControls {
   int drags = 0;
   int maximizes = 0;
 
+  /// 设过的窗口标题（任务栏悬停卡片的抬头）
+  final List<String> titles = <String>[];
+
   @override
   Future<void> startDragging() async => drags += 1;
+
+  @override
+  Future<void> setTitle(String title) async => titles.add(title);
 
   @override
   Future<bool> toggleMaximize() async {

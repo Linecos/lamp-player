@@ -110,6 +110,9 @@ class _FakeWindowControls implements WindowControls {
 
   @override
   Future<void> startDragging() async {}
+
+  @override
+  Future<void> setTitle(String title) async {}
 }
 
 Widget _nowPlaying(ValueListenable<List<double>> spectrum) {

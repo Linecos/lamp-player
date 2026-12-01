@@ -34,6 +34,14 @@ class _RecordingWindowControls implements WindowControls {
   Future<void> startDragging() async {
     dragCalls += 1;
   }
+
+  @override
+  Future<void> setTitle(String title) async {
+    titles.add(title);
+  }
+
+  /// 设过的窗口标题（任务栏悬停卡片的抬头）
+  final List<String> titles = <String>[];
 }
 
 void main() {

@@ -1,5 +1,7 @@
 #include "taskbar_manager.h"
 
+#include "resource.h"
+
 #include <gdiplus.h>
 
 #include <algorithm>
@@ -15,9 +17,6 @@
 #endif
 #ifndef WM_DWMSENDICONICLIVEPREVIEWBITMAP
 #define WM_DWMSENDICONICLIVEPREVIEWBITMAP 0x0326
-#endif
-#ifndef PW_RENDERFULLCONTENT
-#define PW_RENDERFULLCONTENT 0x00000002
 #endif
 
 namespace {
@@ -60,134 +59,6 @@ void LogTaskbar(const char* format, ...) {
   std::fclose(file);
 }
 
-/// 32bpp 自顶向下 DIB（像素初始全 0）
-HBITMAP CreateTopDownDib(int width, int height, void** out_bits) {
-  BITMAPINFO info = {};
-  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  info.bmiHeader.biWidth = width;
-  info.bmiHeader.biHeight = -height;  // 负高度 = 自顶向下
-  info.bmiHeader.biPlanes = 1;
-  info.bmiHeader.biBitCount = 32;
-  info.bmiHeader.biCompression = BI_RGB;
-
-  void* bits = nullptr;
-  HBITMAP bitmap =
-      CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-  if (bitmap == nullptr || bits == nullptr) {
-    if (bitmap != nullptr) DeleteObject(bitmap);
-    return nullptr;
-  }
-  if (out_bits != nullptr) *out_bits = bits;
-  return bitmap;
-}
-
-/// PrintWindow 抓下来的画面不一定带 alpha（全 0 时 DWM 会整张当透明），
-/// 有颜色没 alpha 就把 alpha 补成不透明；连颜色都没有说明根本没抓到
-bool NormalizeCapturedAlpha(void* bits, int width, int height) {
-  BYTE* pixels = static_cast<BYTE*>(bits);
-  const size_t count =
-      static_cast<size_t>(width) * static_cast<size_t>(height);
-
-  bool has_alpha = false;
-  bool has_color = false;
-  for (size_t i = 0; i < count; ++i) {
-    const BYTE* px = pixels + i * 4;
-    if (px[3] != 0) {
-      has_alpha = true;
-      break;  // 有 alpha 直接放心用，不用再扫颜色
-    }
-    if (!has_color && (px[0] | px[1] | px[2]) != 0) has_color = true;
-  }
-  if (has_alpha) return true;
-  if (!has_color) return false;
-
-  for (size_t i = 0; i < count; ++i) pixels[i * 4 + 3] = 255;
-  return true;
-}
-
-/// 抓窗口真实画面（DWM 的可见边界内），返回 32bpp DIB，调用方 DeleteObject
-HBITMAP CaptureWindowDib(HWND hwnd) {
-  RECT window_rect = {};
-  if (!GetWindowRect(hwnd, &window_rect)) return nullptr;
-
-  const int full_width = window_rect.right - window_rect.left;
-  const int full_height = window_rect.bottom - window_rect.top;
-  if (full_width <= 0 || full_height <= 0) return nullptr;
-
-  // GetWindowRect 把窗口四周那圈看不见的拖拽边框也算进来了，
-  // 用 DWM 的实际可见边界裁掉，预览图才不会多出一圈空白
-  int crop_x = 0;
-  int crop_y = 0;
-  int crop_width = full_width;
-  int crop_height = full_height;
-  RECT frame_rect = {};
-  if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
-                                      &frame_rect, sizeof(frame_rect)))) {
-    const int x = frame_rect.left - window_rect.left;
-    const int y = frame_rect.top - window_rect.top;
-    const int w = frame_rect.right - frame_rect.left;
-    const int h = frame_rect.bottom - frame_rect.top;
-    if (x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= full_width &&
-        y + h <= full_height) {
-      crop_x = x;
-      crop_y = y;
-      crop_width = w;
-      crop_height = h;
-    }
-  }
-
-  HDC screen_dc = GetDC(nullptr);
-  if (screen_dc == nullptr) return nullptr;
-  HDC memory_dc = CreateCompatibleDC(screen_dc);
-  ReleaseDC(nullptr, screen_dc);
-  if (memory_dc == nullptr) return nullptr;
-
-  void* full_bits = nullptr;
-  HBITMAP full_bitmap =
-      CreateTopDownDib(full_width, full_height, &full_bits);
-  if (full_bitmap == nullptr) {
-    DeleteDC(memory_dc);
-    return nullptr;
-  }
-
-  HGDIOBJ old_object = SelectObject(memory_dc, full_bitmap);
-  // PW_RENDERFULLCONTENT 让 DWM 交出合成后的画面；不带这个标志
-  // 抓不到 Flutter(ANGLE/D3D) 硬件渲染的内容，只会得到一片空白
-  const BOOL captured = PrintWindow(hwnd, memory_dc, PW_RENDERFULLCONTENT);
-  SelectObject(memory_dc, old_object);
-  DeleteDC(memory_dc);
-  GdiFlush();
-
-  if (!captured || !NormalizeCapturedAlpha(full_bits, full_width, full_height)) {
-    DeleteObject(full_bitmap);
-    return nullptr;
-  }
-
-  if (crop_width == full_width && crop_height == full_height) {
-    return full_bitmap;
-  }
-
-  void* crop_bits = nullptr;
-  HBITMAP crop_bitmap = CreateTopDownDib(crop_width, crop_height, &crop_bits);
-  if (crop_bitmap == nullptr) return full_bitmap;  // 裁失败就用整窗画面兜底
-
-  // 逐行拷：BitBlt 在 32bpp 之间不保证保留 alpha 通道
-  const BYTE* source =
-      static_cast<const BYTE*>(full_bits) +
-      (static_cast<size_t>(crop_y) * static_cast<size_t>(full_width) +
-       static_cast<size_t>(crop_x)) *
-          4;
-  BYTE* destination = static_cast<BYTE*>(crop_bits);
-  for (int row = 0; row < crop_height; ++row) {
-    memcpy(destination, source, static_cast<size_t>(crop_width) * 4);
-    source += static_cast<size_t>(full_width) * 4;
-    destination += static_cast<size_t>(crop_width) * 4;
-  }
-
-  DeleteObject(full_bitmap);
-  return crop_bitmap;
-}
-
 }  // namespace
 
 TaskbarManager& TaskbarManager::GetInstance() {
@@ -214,6 +85,10 @@ TaskbarManager::~TaskbarManager() {
 
 void TaskbarManager::Init(HWND hwnd, flutter::BinaryMessenger* messenger) {
   hwnd_ = hwnd;
+  // 一开始就打开图标化表示，并且**只在这里**打开、之后不再关：这两个属性
+  // 一旦在窗口显示后先设 FALSE 再设 TRUE，DWM 会一直用窗口截图，卡片就成了
+  // 窗口比例的宽条（实测：清空封面关掉后再打开，连续悬停都是窗口缩略图）。
+  EnableIconicPreview();
   // 任务栏就绪（或 Explorer 重启后）会广播这条注册消息
   wm_taskbar_button_created_ = RegisterWindowMessageW(L"TaskbarButtonCreated");
   CreateIcons();
@@ -236,6 +111,9 @@ void TaskbarManager::Init(HWND hwnd, flutter::BinaryMessenger* messenger) {
       taskbar_list_ = nullptr;
     }
   }
+
+  // 这里不垫图：DWM 第一次来要之前不知道它给多大，硬推会被尺寸校验拒掉。
+  // 它第一次请求时就会拿到方图（没有封面画应用图标），卡片从一开头就是方的。
 }
 
 void TaskbarManager::RegisterMethodChannel() {
@@ -419,9 +297,9 @@ void TaskbarManager::SetCover(const std::vector<uint8_t>& bytes) {
   if (decoded->GetLastStatus() != Gdiplus::Status::Ok) return;
 
   cover_ = std::move(decoded);
-  // 有封面就让 DWM 按我们的位图出缩略图 / 预览；没有时恢复系统截图
-  SetIconicPreview(true);
-  DwmInvalidateIconicBitmaps(hwnd_);
+  // 换了图必须让 DWM 丢掉手上那张：它不会自己发现封面变了，卡片会一直停在
+  // 上一张（启动时就是图标占位图）。
+  PushBitmaps();
   LogTaskbar("setCover bytes=%zu size=%dx%d", bytes.size(),
              cover_ ? static_cast<int>(cover_->GetWidth()) : 0,
              cover_ ? static_cast<int>(cover_->GetHeight()) : 0);
@@ -431,21 +309,117 @@ void TaskbarManager::ClearCover() {
   cover_.reset();
   LogTaskbar("clearCover");
   if (hwnd_ == nullptr) return;
-  SetIconicPreview(false);
-  DwmInvalidateIconicBitmaps(hwnd_);
+  // 只换图、不关图标化表示：关了就再也开不回来（见 Init 的注释）
+  PushBitmaps();
 }
 
-void TaskbarManager::SetIconicPreview(bool enabled) {
+/// 换 / 撤封面后让 DWM 丢掉手上的旧图，并立刻补一张新的。
+///
+/// 不失效的话，卡片会一直停在换曲前那张（启动时就是图标占位图），直到用户
+/// 移开鼠标再悬停一次。失效之后 DWM 还会再发真实请求，那条会按当时的封面
+/// 重画一遍，两条路画出来的东西一样。
+void TaskbarManager::PushBitmaps() {
   if (hwnd_ == nullptr) return;
-  const BOOL value = enabled ? TRUE : FALSE;
+
+  DwmInvalidateIconicBitmaps(hwnd_);
+  LogTaskbar("invalidate iconic");
+
+  // 预览（AeroPeek）不在消息外推：作废之后 DWM 会自己来要，那条处理里交的是
+  // 窗口正中的方封面。
+  //
+  // 缩略图得推，而且尺寸必须按上次请求给的上限来 —— 超过就会被 E_INVALIDARG
+  // 拒掉（200×200 对 179 高的框就是这样被拒的）。还没收到过请求时不知道上限，
+  // 就等 DWM 自己来要。
+  if (thumb_max_width_ <= 0 || thumb_max_height_ <= 0) return;
+
+  const int side = (std::min)(thumb_max_width_, thumb_max_height_);
+  HBITMAP thumb = RenderCanvas(side, side);
+  if (thumb == nullptr) return;
+  const HRESULT hr = DwmSetIconicThumbnail(hwnd_, thumb, 0);
+  DeleteObject(thumb);
+  LogTaskbar("push thumbnail side=%d cover=%d hr=%08lX", side,
+             cover_ != nullptr ? 1 : 0, hr);
+
+  // 收下就直接生效。万一某些系统版本只认「处理请求期间」的调用，就自己发一条
+  // 请求补上：lparam 按真实消息的打包顺序还原（LOWORD = 高，HIWORD = 宽）
+  if (FAILED(hr)) {
+    PostMessage(hwnd_, WM_DWMSENDICONICTHUMBNAIL, 0,
+                MAKELPARAM(thumb_max_height_, thumb_max_width_));
+    LogTaskbar("push thumbnail refused, fall back to self post");
+  }
+}
+
+void TaskbarManager::EnableIconicPreview() {
+  if (hwnd_ == nullptr) return;
+  const BOOL value = TRUE;
   DwmSetWindowAttribute(hwnd_, DWMWA_FORCE_ICONIC_REPRESENTATION, &value,
                         sizeof(value));
   DwmSetWindowAttribute(hwnd_, DWMWA_HAS_ICONIC_BITMAP, &value,
                         sizeof(value));
 }
 
-HBITMAP TaskbarManager::RenderCover(int width, int height) {
-  if (width <= 0 || height <= 0 || cover_ == nullptr) return nullptr;
+namespace {
+
+/// 把封面（没有封面时用应用图标）等比铺满 [box].
+///
+/// 没有封面也必须画点什么：一旦把「图标化表示」关掉，DWM 就退回窗口截图，
+/// 悬停卡片会变成窗口那么宽（见 [TaskbarManager::EnableIconicPreview]）。
+void DrawArt(Gdiplus::Graphics& graphics, Gdiplus::Image* cover, HWND hwnd,
+             const Gdiplus::RectF& box) {
+  if (box.Width < 1.0f || box.Height < 1.0f) {
+    return;
+  }
+  graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+
+  if (cover != nullptr) {
+    const Gdiplus::REAL source_w = static_cast<Gdiplus::REAL>(cover->GetWidth());
+    const Gdiplus::REAL source_h =
+        static_cast<Gdiplus::REAL>(cover->GetHeight());
+    if (source_w < 1.0f || source_h < 1.0f) {
+      return;
+    }
+    // 铺满盒子：按盒子的比例从封面中心裁一块（非方图不会变扁，也不会留边）
+    const Gdiplus::REAL target_ratio = box.Width / box.Height;
+    Gdiplus::REAL src_w = source_w;
+    Gdiplus::REAL src_h = source_h;
+    if (source_w / source_h > target_ratio) {
+      src_w = source_h * target_ratio;
+    } else {
+      src_h = source_w / target_ratio;
+    }
+    graphics.DrawImage(cover, box, (source_w - src_w) / 2.0f,
+                       (source_h - src_h) / 2.0f, src_w, src_h,
+                       Gdiplus::UnitPixel);
+    return;
+  }
+
+  // 占位：应用图标画在盒子中央，占短边的九成
+  const int icon_side = (std::max)(
+      16, static_cast<int>((std::min)(box.Width, box.Height) * 0.9f));
+  HICON icon = static_cast<HICON>(LoadImageW(
+      GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+      icon_side, icon_side, LR_SHARED));
+  if (icon == nullptr && hwnd != nullptr) {
+    icon = reinterpret_cast<HICON>(SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0));
+  }
+  if (icon == nullptr) {
+    return;
+  }
+  Gdiplus::Bitmap icon_bitmap(icon);
+  if (icon_bitmap.GetLastStatus() != Gdiplus::Status::Ok) {
+    return;
+  }
+  graphics.DrawImage(&icon_bitmap,
+                     Gdiplus::RectF(box.X + (box.Width - icon_side) / 2.0f,
+                                    box.Y + (box.Height - icon_side) / 2.0f,
+                                    static_cast<Gdiplus::REAL>(icon_side),
+                                    static_cast<Gdiplus::REAL>(icon_side)));
+}
+
+}  // namespace
+
+HBITMAP TaskbarManager::RenderCanvas(int width, int height) {
+  if (width <= 0 || height <= 0) return nullptr;
 
   BITMAPINFO info = {};
   info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -467,25 +441,10 @@ HBITMAP TaskbarManager::RenderCover(int width, int height) {
     Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppARGB,
                            static_cast<BYTE*>(bits));
     Gdiplus::Graphics graphics(&canvas);
-    // 整块铺满：调用方给的一定是正方形位图，所以这里没有留白，
-    // 缩略图卡片按这张方图排版，四周不会空出没用的区域
     graphics.Clear(Gdiplus::Color(255, 26, 24, 22));
-    graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-
-    // 源图按中心裁成正方再铺满整块（不拉伸）—— 非方图也不会变扁
-    const Gdiplus::REAL source_w =
-        static_cast<Gdiplus::REAL>(cover_->GetWidth());
-    const Gdiplus::REAL source_h =
-        static_cast<Gdiplus::REAL>(cover_->GetHeight());
-    const Gdiplus::REAL source_side = (std::min)(source_w, source_h);
-    const Gdiplus::REAL square_x = (source_w - source_side) / 2.0f;
-    const Gdiplus::REAL square_y = (source_h - source_side) / 2.0f;
-    graphics.DrawImage(
-        cover_.get(),
-        Gdiplus::RectF(0.0f, 0.0f, static_cast<Gdiplus::REAL>(width),
-                       static_cast<Gdiplus::REAL>(height)),
-        square_x, square_y, source_side, source_side,
-        Gdiplus::UnitPixel);
+    DrawArt(graphics, cover_.get(), hwnd_,
+            Gdiplus::RectF(0.0f, 0.0f, static_cast<Gdiplus::REAL>(width),
+                           static_cast<Gdiplus::REAL>(height)));
   }
 
   GdiFlush();
@@ -521,44 +480,42 @@ std::optional<LRESULT> TaskbarManager::HandleWindowMessage(HWND hwnd, UINT messa
     }
   }
 
-  // 系统要缩略图 / AeroPeek 预览：有封面就交方形封面，没有就让系统自己截图
+  // 系统要缩略图：交一张方图
   if (message == WM_DWMSENDICONICTHUMBNAIL) {
-    // 注意打包顺序：**HIWORD 是最大宽、LOWORD 是最大高**（文档原文如此，
-    // 与通常 (x, y) 的直觉相反）。弄反了渲染出来的位图会有一边超限，
-    // DWM 直接 E_INVALIDARG 拒收，任务栏上就一直转圈等图。
+    // DWM 给的框是窗口比例（实测 lo=179 / hi=300），但卡片是照交上去这张图的
+    // 比例排版的，只交方图卡片就是方的。尺寸不能超过这两个上限，超了
+    // `DwmSetIconicThumbnail` 直接 E_INVALIDARG —— 之前推 200×200 对 179 高的
+    // 框就是这样被拒的。顺手把上限记下来：换曲时在消息外主动推也得按它出图。
+    //
+    // 两个字的打包顺序：文档写 HIWORD 宽 / LOWORD 高，实际拿到 lo=179 /
+    // hi=300，所以两个值都取到，不依赖顺序。
     int max_width = HIWORD(lparam);
     int max_height = LOWORD(lparam);
     if (max_width <= 0) max_width = 200;
     if (max_height <= 0) max_height = 200;
-    // 交正方形位图（取短边）：卡片按方图排版，图片就能填满，四周不留空
+    thumb_max_width_ = max_width;
+    thumb_max_height_ = max_height;
+
     const int side = (std::min)(max_width, max_height);
-    HBITMAP bitmap = RenderCover(side, side);
+    HBITMAP bitmap = RenderCanvas(side, side);
     if (bitmap != nullptr) {
       const HRESULT hr = DwmSetIconicThumbnail(hwnd, bitmap, 0);
       DeleteObject(bitmap);
-      LogTaskbar("thumb req max=%dx%d side=%d hr=%08lX", max_width, max_height,
-                 side, hr);
+      LogTaskbar("thumb req lo=%d hi=%d side=%d cover=%d hr=%08lX",
+                 LOWORD(lparam), HIWORD(lparam), side,
+                 cover_ != nullptr ? 1 : 0, hr);
       return 0;
     }
-    LogTaskbar("thumb req max=%dx%d render failed (cover=%d)", max_width,
-               max_height, cover_ != nullptr ? 1 : 0);
+    LogTaskbar("thumb req lo=%d hi=%d render failed (cover=%d)",
+               LOWORD(lparam), HIWORD(lparam), cover_ != nullptr ? 1 : 0);
   }
 
   if (message == WM_DWMSENDICONICLIVEPREVIEWBITMAP) {
-    // AeroPeek 大预览：窗口可见就抓真实画面
-    // 只有最小化 / 抓不到时才退回封面
-    if (!IsIconic(hwnd)) {
-      HBITMAP captured = CaptureWindowDib(hwnd);
-      if (captured != nullptr) {
-        const HRESULT hr =
-            DwmSetIconicLivePreviewBitmap(hwnd, captured, nullptr, 0);
-        DeleteObject(captured);
-        LogTaskbar("livepreview capture hr=%08lX", hr);
-        return 0;
-      }
-      LogTaskbar("livepreview capture failed, fallback to cover");
-    }
-
+    // 悬停卡片 / AeroPeek：**永远**交一块方封面，不去抓窗口。
+    //
+    // 抓窗口那张是窗口比例（宽），而卡片是按交上去这张图的比例排版的 ——
+    // 窗口可见时悬停就会看到一张窗口那么宽的长条。日志里能直接看出来：
+    // 抓屏那次 `livepreview capture hr=0` 之后卡片就变宽了。
     RECT area = {};
     WINDOWPLACEMENT placement = {};
     placement.length = sizeof(WINDOWPLACEMENT);
@@ -569,16 +526,23 @@ std::optional<LRESULT> TaskbarManager::HandleWindowMessage(HWND hwnd, UINT messa
     }
     const int window_width = area.right - area.left;
     const int window_height = area.bottom - area.top;
-    // 最小化时：正方形封面摆在窗口正中
+    if (window_width <= 0 || window_height <= 0) {
+      return std::nullopt;
+    }
+    // 正方形封面摆在窗口正中。
+    //
+    // 位图按窗口尺寸的那套给：DWM 按窗口解释这张图，小方图 + 居中偏移正好
+    // 落在窗口中间；直接把窗口尺寸交上去，卡片会被撑成窗口那么宽。
     const int side = (std::min)(window_width, window_height);
-    HBITMAP bitmap = RenderCover(side, side);
+    HBITMAP bitmap = RenderCanvas(side, side);
     if (bitmap != nullptr) {
       POINT offset = {(window_width - side) / 2, (window_height - side) / 2};
       const HRESULT hr =
           DwmSetIconicLivePreviewBitmap(hwnd, bitmap, &offset, 0);
       DeleteObject(bitmap);
-      LogTaskbar("livepreview cover window=%dx%d side=%d hr=%08lX",
-                 window_width, window_height, side, hr);
+      LogTaskbar("livepreview cover window=%dx%d side=%d cover=%d hr=%08lX",
+                 window_width, window_height, side,
+                 cover_ != nullptr ? 1 : 0, hr);
       return 0;
     }
     LogTaskbar("livepreview %dx%d render failed", window_width, window_height);
@@ -588,7 +552,5 @@ std::optional<LRESULT> TaskbarManager::HandleWindowMessage(HWND hwnd, UINT messa
   if (message == WM_DESTROY && buttons_added_) {
     buttons_added_ = false;
   }
-  (void)hwnd;
-  (void)lparam;
   return std::nullopt;
 }

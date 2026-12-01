@@ -244,6 +244,9 @@ class _LibraryPageState extends State<LibraryPage>
   /// 上一次推给任务栏悬停预览的封面路径：同一首的播放 / 暂停不必重读文件
   String? _taskbarCoverPath;
 
+  /// 上一次设过的窗口标题（任务栏悬停卡片的抬头）：没变就不必再走平台通道
+  String? _windowTitle;
+
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
 

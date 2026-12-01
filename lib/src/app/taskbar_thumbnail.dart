@@ -80,6 +80,8 @@ class TaskbarThumbnail {
 
   /// 推当前曲目的封面：悬停看到的缩略图 / AeroPeek 预览换成这张方形封面。
   ///
+  /// 卡片始终是方的：有封面画封面，没有画占位图（缩略图尺寸由原生侧决定）。
+  ///
   /// 传封面文件的原始字节，解码交给原生侧（GDI+）；解不出来就保持上一张。
   static Future<void> setCover(Uint8List bytes) async {
     if (!isSupported() || !_installed || bytes.isEmpty) {
@@ -94,7 +96,10 @@ class TaskbarThumbnail {
     }
   }
 
-  /// 没有封面（或还没播放）时撤回自定义预览，悬停回到系统截图
+  /// 没有封面（或还没播放）时撤掉当前封面。
+  ///
+  /// 原生侧这时会画一张应用图标的占位图，**不会**退回系统截图——截图按窗口
+  /// 宽高排版，最小化后的悬停卡片会变成窗口那么宽
   static Future<void> clearCover() async {
     if (!isSupported() || !_installed) {
       return;
