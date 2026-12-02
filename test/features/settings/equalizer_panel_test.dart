@@ -209,7 +209,7 @@ void main() {
     expect(find.text('自定义曲线'), findsOneWidget);
   });
 
-  testWidgets('顶部曲线图按当前增益显示读数', (WidgetTester tester) async {
+  testWidgets('曲线图跟着增益走，读数只出现在推子上', (WidgetTester tester) async {
     await _pump(tester, gains: equalizerPresets.last.gains);
 
     final Finder chart = find.byType(EqualizerCurveChart);
@@ -221,12 +221,10 @@ void main() {
       ),
       reason: '曲线图在推子上面',
     );
-    // 重低音首段 +7
-    expect(
-      find.descendant(of: chart, matching: find.text('+7')),
-      findsOneWidget,
-    );
-    expect(find.descendant(of: chart, matching: find.text('0')), findsWidgets);
+    // 曲线自己不再报数：推子顶上已经各有一个，两排数字上下叠着最显挤
+    expect(find.descendant(of: chart, matching: find.text('+7')), findsNothing);
+    // 重低音首段 +7，读数落在推子那一列
+    expect(find.text('+7'), findsOneWidget);
   });
 
   testWidgets('点预设可整条曲线切换', (WidgetTester tester) async {
@@ -340,5 +338,27 @@ void main() {
 
     expect(enabledStates, <bool>[false]);
     expect(find.text('开启后可按频段调整音量'), findsOneWidget);
+  });
+
+  testWidgets('曲线压扁后推子仍够长，几种窗口高度都不溢出', (WidgetTester tester) async {
+    // 曲线和推子在同一张卡里：弹窗矮下去时曲线让位，推子不能跟着挤没
+    for (final Size size in <Size>[
+      const Size(760, 640),
+      const Size(760, 440),
+      const Size(760, 380),
+    ]) {
+      await _pump(tester, size: size);
+      expect(
+        tester.takeException(),
+        isNull,
+        reason: '${size.height.round()} 高下不该溢出',
+      );
+
+      final Rect chart = tester.getRect(find.byType(EqualizerCurveChart));
+      final Rect band = tester.getRect(
+        find.byKey(const ValueKey<String>('eq-band-0')),
+      );
+      expect(band.top, greaterThan(chart.bottom), reason: '推子排在曲线下面');
+    }
   });
 }

@@ -81,7 +81,7 @@ void main() {
     final InkWell ink = tester.widget<InkWell>(find.byType(InkWell));
     expect(ink.borderRadius, isNotNull);
     expect(
-      (ink.borderRadius! as BorderRadius).topLeft.x,
+      ink.borderRadius!.topLeft.x,
       lessThanOrEqualTo(10),
       reason: '16 的角套在一行字上就成了胶囊',
     );

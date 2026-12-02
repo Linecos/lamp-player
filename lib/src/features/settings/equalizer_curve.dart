@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../player/equalizer.dart';
 import '../../theme/tokens.dart';
 
-/// 均衡器曲线：把 10 段增益画成一条平滑曲线，底下跟着每段的读数。
+/// 均衡器曲线：把 10 段增益画成一条平滑曲线，可选在底下跟一排每段的读数。
 ///
 /// 节点按等距排布（不是对数频率轴），这样正下方推子的列位置一一对应，
 /// 调哪一段就能看到曲线哪个点动。
@@ -12,10 +12,15 @@ class EqualizerCurveChart extends StatelessWidget {
     super.key,
     required this.gains,
     this.curveHeight = 132,
+    this.showValues = true,
   });
 
   final List<double> gains;
   final double curveHeight;
+
+  /// 曲线下面那排读数。放在推子上方时传 false：推子顶上已经各有一个，
+  /// 两排数字上下叠着很闹，也是这一屏显得挤的主因
+  final bool showValues;
 
   @override
   Widget build(BuildContext context) {
@@ -23,21 +28,25 @@ class EqualizerCurveChart extends StatelessWidget {
     final ColorScheme scheme = theme.colorScheme;
     final List<double> values = normalizeEqGains(gains);
 
+    final Widget chart = SizedBox(
+      height: curveHeight,
+      width: double.infinity,
+      child: CustomPaint(
+        painter: _CurvePainter(
+          gains: values,
+          curveColor: scheme.primary,
+          gridColor: scheme.outlineVariant.withValues(alpha: 0.6),
+          baselineColor: scheme.outlineVariant,
+        ),
+      ),
+    );
+    if (!showValues) {
+      return chart;
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        SizedBox(
-          height: curveHeight,
-          width: double.infinity,
-          child: CustomPaint(
-            painter: _CurvePainter(
-              gains: values,
-              curveColor: scheme.primary,
-              gridColor: scheme.outlineVariant.withValues(alpha: 0.6),
-              baselineColor: scheme.outlineVariant,
-            ),
-          ),
-        ),
+        chart,
         const SizedBox(height: Spacing.xs),
         Row(
           children: <Widget>[

@@ -180,44 +180,82 @@ class _EqualizerPanelState extends State<EqualizerPanel> {
               _presetChip(preset, deletable: true),
           ],
         ),
-        const SizedBox(height: Spacing.xs),
-        // 高度紧张时曲线自己缩一点，把空间让给推子
-        _Card(
-          padding: const EdgeInsets.fromLTRB(
-            Spacing.sm,
-            Spacing.sm,
-            Spacing.sm,
-            Spacing.sm,
-          ),
-          child: EqualizerCurveChart(
-            gains: _gains,
-            curveHeight: compact ? 76 : 132,
-          ),
-        ),
-        const SizedBox(height: Spacing.xs),
-        _SectionTitle(
-          title: _presetName == null ? '自定义曲线' : '预设：$_presetName',
-          trailing: TextButton.icon(
-            key: const ValueKey<String>('eq-reset'),
-            style: _compactAction,
-            onPressed: isEqFlat(_gains) ? null : _resetToFlat,
-            icon: const Icon(Icons.restart_alt, size: 16),
-            label: const Text('全部归零'),
-          ),
-        ),
+        // 预设行与下面那张卡是两个分组，留宽一点，别让芯片贴着卡片边框
+        const SizedBox(height: Spacing.sm),
+
+        // 曲线和推子讲的是同一组增益：收进同一张卡，中间只留一条淡分隔线。
+        // 原来它们各占一张卡、中间还夹一个分组小标题，最小窗口下推子被挤得
+        // 只剩一截，整屏看着是三块硬拼在一起
         Expanded(
           child: _Card(
-            padding: const EdgeInsets.fromLTRB(
-              Spacing.sm,
-              Spacing.sm,
-              Spacing.sm,
-              Spacing.sm,
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            child: Column(
               children: <Widget>[
-                for (int index = 0; index < _gains.length; index += 1)
-                  _bandColumn(context, index),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    Spacing.sm,
+                    Spacing.sm,
+                    Spacing.sm,
+                    Spacing.xs,
+                  ),
+                  child: EqualizerCurveChart(
+                    gains: _gains,
+                    // 曲线只交代形状、数值看推子顶上，但也不能压太扁：
+                    // 太矮时 ±12 dB 的起伏几乎看不出弧度
+                    curveHeight: compact ? 72 : 120,
+                    // 读数交给推子：两排数字上下叠着最显挤
+                    showValues: false,
+                  ),
+                ),
+                // 分隔线摆在标题**上面**：它分开的是「曲线的形状」和「逐段调节」
+                // 两块，压在标题下面会看着像标题自带的横线。
+                // 不能再压淡（60% 那张在深色下几乎看不见，等于没分）
+                Divider(height: 1, color: theme.colorScheme.outlineVariant),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    Spacing.sm,
+                    Spacing.xs,
+                    Spacing.xs,
+                    Spacing.xxs,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          _presetName == null ? '自定义曲线' : '预设：$_presetName',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        key: const ValueKey<String>('eq-reset'),
+                        style: _compactAction,
+                        onPressed: isEqFlat(_gains) ? null : _resetToFlat,
+                        icon: const Icon(Icons.restart_alt, size: 16),
+                        label: const Text('全部归零'),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      Spacing.sm,
+                      Spacing.xs,
+                      Spacing.sm,
+                      Spacing.sm,
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        for (int index = 0; index < _gains.length; index += 1)
+                          _bandColumn(context, index),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -444,10 +482,9 @@ class _EqualizerPanelState extends State<EqualizerPanel> {
 }
 
 class _Card extends StatelessWidget {
-  const _Card({required this.child, this.padding = EdgeInsets.zero});
+  const _Card({required this.child});
 
   final Widget child;
-  final EdgeInsets padding;
 
   @override
   Widget build(BuildContext context) {
@@ -460,7 +497,7 @@ class _Card extends StatelessWidget {
         side: BorderSide(color: scheme.outlineVariant),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Padding(padding: padding, child: child),
+      child: child,
     );
   }
 }
