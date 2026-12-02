@@ -112,6 +112,12 @@ const double detailCoverSize = 240;
 /// 里再留 3 左右的左边距，加起来 15；取 16 让两者视觉齐平（差 1px 看不出）。
 const double _detailHeaderInset = 16;
 
+/// 艺术家详情里看的是歌曲列表还是专辑网格。
+///
+/// 头部那句「N 首歌曲 · M 张专辑」原来只是说明文字，现在两个数字本身就是
+/// 切换入口 —— 想说「这个人有几张专辑」就点专辑那个数。
+enum _ArtistDetailView { songs, albums }
+
 /// 主界面：侧边导航 + 顶部搜索 + 曲库 / 艺术家 / 专辑 + 底部播放条。
 ///
 /// 状态都收敛在本页（`StatefulWidget` + `setState`），不引入第三方状态管理；
@@ -1010,6 +1016,13 @@ class _LibraryPageState extends State<LibraryPage>
   List<Track>? _groupedTracks;
   List<ArtistGroup>? _artistGroups;
   List<AlbumGroup>? _albumGroups;
+
+  /// 艺术家名 → 这位艺术家的专辑（合唱曲目的专辑会挂在多个人名下）
+  Map<String, List<AlbumGroup>> _artistAlbums =
+      const <String, List<AlbumGroup>>{};
+
+  /// 艺术家详情里选的是歌曲还是专辑；换一位艺术家时回到歌曲
+  _ArtistDetailView _artistDetailView = _ArtistDetailView.songs;
 
   /// 用户自定义的艺术家封面：艺术家名 → 图片路径
   Map<String, String> _artistCovers = const <String, String>{};
@@ -2126,7 +2139,27 @@ class _LibraryPageState extends State<LibraryPage>
             coverPath: artist.coverPath,
             decodeScale: decodeScale,
           ),
-      apply: () => _selectedArtist = artist.name,
+      apply: () {
+        _selectedArtist = artist.name;
+        // 换一位艺术家，视图回到歌曲：上一位停在「专辑」里不该粘到这个人身上
+        _artistDetailView = _ArtistDetailView.songs;
+      },
+    );
+  }
+
+  /// 艺术家详情里点专辑卡：切到专辑分区，落到那张专辑的详情。
+  ///
+  /// 和「曲目行点专辑名」走同一条路（不飞封面）：跨分区的时候专辑详情头部
+  /// 的 Key 还没建出来，量不到落点。返回靠 `_detailReturnSection` 回到这位
+  /// 艺术家的详情，且还原成「专辑」视图。
+  void _openAlbumFromArtist(AlbumGroup album) {
+    // 分组缓存里没有这张（曲库刚变、还没重算）：不跳，免得进了个空详情
+    if (!_albumGroupsCache.any((AlbumGroup group) => group.key == album.key)) {
+      return;
+    }
+    _selectSection(
+      LibrarySection.albums,
+      select: () => _selectedAlbumKey = album.key,
     );
   }
 
@@ -2365,6 +2398,9 @@ class _LibraryPageState extends State<LibraryPage>
     final bool statsOpen = _libraryStatsOpen;
     final AudioQuality? quality = _qualityDetail;
     final String? folder = _folderDetail;
+    // 艺术家详情里可能停在「专辑」视图：从专辑绕一圈回来要还原成同一个视图，
+    // 不然回来发现自己在歌曲列表里，还得再点一次
+    final _ArtistDetailView artistView = _artistDetailView;
     return () {
       _selectedPlaylistId = playlistId;
       _selectedArtist = artist;
@@ -2372,6 +2408,7 @@ class _LibraryPageState extends State<LibraryPage>
       _libraryStatsOpen = statsOpen;
       _qualityDetail = quality;
       _folderDetail = folder;
+      _artistDetailView = artistView;
     };
   }
 

@@ -347,7 +347,9 @@ void main() {
     );
     await tester.tapAt(Offset(artistCard.center.dx, artistCard.top + 24));
     await tester.pumpAndSettle();
-    expect(find.text('1 张专辑 · 2 首音乐'), findsOneWidget);
+    // 头部那两个数既是统计也是视图切换入口
+    expect(find.text('2 首歌曲'), findsOneWidget);
+    expect(find.text('1 张专辑'), findsOneWidget);
 
     await tester.tap(
       find.descendant(of: find.byType(LibraryRail), matching: find.text('艺术家')),
@@ -356,11 +358,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 80));
 
     // 180ms 过渡中：详情在淡出、列表已经淡入（和点侧栏切分区时看到的一致）
-    expect(find.text('1 张专辑 · 2 首音乐'), findsOneWidget, reason: '详情正在淡出');
+    expect(find.text('2 首歌曲'), findsOneWidget, reason: '详情正在淡出');
     expect(find.text('2 位艺术家'), findsOneWidget, reason: '列表已挂载');
 
     await tester.pumpAndSettle();
-    expect(find.text('1 张专辑 · 2 首音乐'), findsNothing, reason: '过渡结束详情被丢掉');
+    expect(find.text('2 首歌曲'), findsNothing, reason: '过渡结束详情被丢掉');
     expect(find.text('2 位艺术家'), findsOneWidget);
   });
 

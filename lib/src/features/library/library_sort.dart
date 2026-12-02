@@ -234,6 +234,33 @@ List<AlbumGroup> groupTracksByAlbum(
   return groups;
 }
 
+/// 按艺术家分专辑：艺术家名 → 这位艺术家参与的专辑（每张按标题排）。
+///
+/// 口径与 [groupTracksByArtist] 一致（同样走 `splitTrackArtists`），所以
+/// 艺术家详情里「N 首歌曲」和「M 张专辑」是同一批曲目算出来的，点进专辑
+/// 也不会出现「这位艺术家的歌里有别人的专辑」这种对不上的情况。
+///
+/// 合唱曲目所在的那张专辑会同时挂在几位艺术家名下，和艺术家分区的分组规则
+/// 一样：每个人那里都得看得见。
+Map<String, List<AlbumGroup>> indexAlbumsByArtist(List<AlbumGroup> albums) {
+  final Map<String, List<AlbumGroup>> index = <String, List<AlbumGroup>>{};
+  for (final AlbumGroup album in albums) {
+    final Set<String> names = <String>{};
+    for (final Track track in album.tracks) {
+      names.addAll(splitTrackArtists(track));
+    }
+    for (final String name in names) {
+      (index[name] ??= <AlbumGroup>[]).add(album);
+    }
+  }
+  // 全库那份是按「专辑艺术家 + 标题」排的，落到某一位名下时专辑艺术家可能
+  // 混着好几种写法，按标题重排一次才是这个人在听的那个顺序
+  for (final List<AlbumGroup> list in index.values) {
+    list.sort((AlbumGroup a, AlbumGroup b) => _compareText(a.title, b.title));
+  }
+  return index;
+}
+
 /// 艺术家聚合结果
 class ArtistGroup {
   ArtistGroup({required this.name, required this.tracks, this.customCover});

@@ -800,7 +800,12 @@ extension _OutputSection on _LibraryPageState {
     _groupedCoverEpoch = _coverEpoch;
     _artistGroups = groupTracksByArtist(_tracks, coverOverrides: _artistCovers);
     _albumGroups = groupTracksByAlbum(_tracks, coverOverrides: _albumCovers);
+    _artistAlbums = indexAlbumsByArtist(_albumGroups!);
   }
+
+  /// 某位艺术家的专辑（艺术家详情那个「专辑」视图用）
+  List<AlbumGroup> artistAlbumsOf(String name) =>
+      _artistAlbums[name] ?? const <AlbumGroup>[];
 
   /// 引擎是否处于停止态（还没起播 / 已播完 / 引擎不可用）。
   ///

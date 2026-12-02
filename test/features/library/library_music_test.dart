@@ -13,6 +13,7 @@ import 'package:lamp_player/src/features/library/library_revision.dart';
 import 'package:lamp_player/src/features/library/library_sort.dart';
 import 'package:lamp_player/src/features/player/player_bar.dart';
 import 'package:lamp_player/src/features/library/widgets/library_rail.dart';
+import 'package:lamp_player/src/features/library/widgets/collection_grids.dart';
 import 'package:lamp_player/src/features/library/widgets/track_list_view.dart';
 import 'package:lamp_player/src/rust/api/model.dart';
 
@@ -777,12 +778,67 @@ void main() {
     await tester.tapAt(Offset(artistCard.center.dx, artistCard.top + 24));
     await tester.pumpAndSettle();
 
-    expect(find.text('1 张专辑 · 2 首音乐'), findsOneWidget);
+    // 头部那两个数既是统计也是视图切换入口
+    expect(find.text('2 首歌曲'), findsOneWidget);
+    expect(find.text('1 张专辑'), findsOneWidget);
     expect(find.byTooltip('返回'), findsOneWidget);
 
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
     expect(find.text('2 位艺术家'), findsOneWidget);
+  });
+
+  testWidgets('艺术家详情能在歌曲与专辑之间切换', (WidgetTester tester) async {
+    await pumpLibrary(
+      tester,
+      tracks: <Track>[
+        sampleTrack(title: '夜航', artist: '林间电台', album: '夜之专辑'),
+        sampleTrack(title: '灯下', artist: '林间电台', album: '夜之专辑'),
+        sampleTrack(
+          title: '晨雾',
+          artist: '林间电台',
+          album: '晨光',
+          path: '/music/晨雾.mp3',
+        ),
+      ],
+    );
+    await tester.tap(find.byIcon(Icons.person_outline));
+    await tester.pumpAndSettle();
+
+    final Rect artistCard = tester.getRect(
+      find
+          .ancestor(of: find.text('林间电台'), matching: find.byType(InkWell))
+          .first,
+    );
+    await tester.tapAt(Offset(artistCard.center.dx, artistCard.top + 24));
+    await tester.pumpAndSettle();
+
+    // 头部那两个数就是入口：3 首歌曲 / 2 张专辑
+    expect(find.text('3 首歌曲'), findsOneWidget);
+    expect(find.text('2 张专辑'), findsOneWidget);
+    // 高亮要完整包住文字：胶囊两端是半圆，左边不留白时弧线会切进第一个字
+    final Rect songsButton = tester.getRect(
+      find.byKey(const ValueKey<String>('artist-view-songs')),
+    );
+    final Rect songsText = tester.getRect(find.text('3 首歌曲'));
+    expect(songsText.left - songsButton.left, greaterThanOrEqualTo(8));
+    expect(songsButton.right - songsText.right, greaterThanOrEqualTo(8));
+    // 默认在歌曲视图
+    expect(find.byType(TrackListView), findsOneWidget);
+    expect(find.byType(AlbumGridView), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey<String>('artist-view-albums')));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlbumGridView), findsOneWidget, reason: '切到专辑视图');
+    expect(find.byType(TrackListView), findsNothing);
+    // 两张专辑各有卡片
+    expect(find.text('夜之专辑'), findsWidgets);
+    expect(find.text('晨光'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey<String>('artist-view-songs')));
+    await tester.pumpAndSettle();
+    expect(find.byType(TrackListView), findsOneWidget, reason: '切回歌曲视图');
   });
 
   testWidgets('首次进入艺术家分区直接显示真实数据，不闪空快照', (WidgetTester tester) async {
