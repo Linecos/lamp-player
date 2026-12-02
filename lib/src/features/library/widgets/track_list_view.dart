@@ -81,15 +81,49 @@ class TrackListView extends StatefulWidget {
     this.flashPath,
   });
 
-  /// 行高（逻辑像素）。定位正在播放要用它算目标偏移，别再各处写这个数。
+  /// 1.0 倍文字下的一行高度（逻辑像素）。
   ///
-  /// 行本身是 [rowExtent]，里面还有上下各 1px 的 `Padding`，所以**看得见的
-  /// 那块卡片**高度是 `rowExtent - 2`。这里取 66 让卡片正好 64。
+  /// 行本身是这么高，里面还有上下各 1px 的 `Padding`，所以**看得见的那块
+  /// 卡片**高度是 `rowExtent - 2` = 64。
+  ///
+  /// 实际排布一律用 [rowExtentFor]：系统文字放大后这个数不够，写死会把
+  /// 卡片里那两行字挤出去。
   static const double rowExtent = 66;
 
   /// 行内封面边长。跟着卡片高度走（约 2/3）：64 高的卡片配 44 的图，
   /// 上下各留 10 才不挤。
   static const double coverExtent = 44;
+
+  /// 当前文字缩放下的一行高度。
+  ///
+  /// 卡片里是「标题 + 艺术家」两行字，1.0 倍下两行合计 44，正好等于封面；
+  /// 系统文字放大（Windows 辅助功能 → 文本大小）后两行一起长高，写死的 66
+  /// 就装不下——实测 1.5 倍溢 2px、2.0 倍溢 24px，行上会露出黄黑条纹。
+  ///
+  /// 按实际字高量，而不是乘一个倍数：主题给两行各定了行高，乘出来对不上。
+  /// 卡片上下留白 20（64 - 44）、行上下各 1px，这两截不随字号变。
+  static double rowExtentFor(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final TextScaler scaler = MediaQuery.textScalerOf(context);
+    double line(TextStyle? style) {
+      final TextPainter painter = TextPainter(
+        text: TextSpan(text: '国', style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      final double height = painter.height;
+      painter.dispose();
+      return height;
+    }
+
+    final double text =
+        line(theme.textTheme.bodyLarge) + line(theme.textTheme.bodyMedium);
+    // 留 0.5 的余量：1.0 倍算出来是 44.02，不归到 44 会让行高从 66 变成 66.02，
+    // 整屏累积下去就是亚像素抖动
+    final double card = text > coverExtent + 0.5 ? text : coverExtent;
+    return card + 20 + 2;
+  }
 
   final List<Track> tracks;
   final ValueChanged<Track> onPlay;
@@ -151,6 +185,9 @@ class _TrackListViewState extends State<TrackListView> {
   Widget? _cached;
   bool _cachedAlbum = false;
 
+  /// 上一次构建时的文字缩放：它变了行高就得重算，缓存必须作废
+  double _cachedScale = 0;
+
   List<Track> get tracks => widget.tracks;
   ValueChanged<Track> get onPlay => widget.onPlay;
   String? get playingPath => widget.playingPath;
@@ -179,11 +216,17 @@ class _TrackListViewState extends State<TrackListView> {
       builder: (BuildContext context, BoxConstraints constraints) {
         // 艺术家进了标题下面那一行，不再占一列，只剩专辑按宽度显隐
         final bool showAlbum = constraints.maxWidth >= 900;
+        // 行高跟着文字缩放走，所以它也算一个构建维度：只按宽度缓存的话，
+        // 系统调到 150% 文字后仍会返回旧行高的那棵树（行上露黄黑条纹）
+        final double scale = MediaQuery.textScalerOf(context).scale(14);
         final Widget? cached = _cached;
-        if (cached != null && showAlbum == _cachedAlbum) {
+        if (cached != null &&
+            showAlbum == _cachedAlbum &&
+            scale == _cachedScale) {
           return cached;
         }
         _cachedAlbum = showAlbum;
+        _cachedScale = scale;
         _cached = _build(context, showAlbum);
         return _cached!;
       },
@@ -193,12 +236,13 @@ class _TrackListViewState extends State<TrackListView> {
   Widget _build(BuildContext context, bool showAlbum) {
     // 列表顶部不再有列头：标题、艺术家、专辑、时长这些位置靠行的排版本身
     // 区分，一行里就是「封面 + 两行字 + 专辑 + 时长」
+    final double extent = TrackListView.rowExtentFor(context);
     return onReorder == null
         ? ListView.builder(
             key: storageKey,
             controller: widget.controller,
             itemCount: tracks.length,
-            itemExtent: TrackListView.rowExtent,
+            itemExtent: extent,
             // 列表铺到窗口底，行可以从播放岛下面穿过；留白保证滚到底时
             // 最后一行停在岛上方，悬停高亮的圆角也不会被压住
             padding: const EdgeInsets.only(
@@ -212,7 +256,7 @@ class _TrackListViewState extends State<TrackListView> {
             key: storageKey,
             scrollController: widget.controller,
             itemCount: tracks.length,
-            itemExtent: TrackListView.rowExtent,
+            itemExtent: extent,
             buildDefaultDragHandles: false,
             padding: const EdgeInsets.only(
               bottom: PlayerBar.occupiedHeight + 8,
@@ -332,7 +376,7 @@ class _TrackRow extends StatelessWidget {
     BuildContext context,
     Offset globalPosition,
   ) async {
-    if (onContextAction == null) {
+    if (onContextAction == null && onRemove == null) {
       return;
     }
     // 右键落在勾选行上、且勾了不止一首：这一菜单对整批生效。
@@ -542,7 +586,10 @@ class _TrackRow extends StatelessWidget {
         child: InkWell(
           borderRadius: radius,
           onTap: _handleTap,
-          onSecondaryTapDown: onContextAction == null
+          // 菜单里既有页面层实现的动作，也有行自带的那一项，所以两个回调
+          // 有一个就能开：只看 onContextAction 的话，将来哪个列表只传
+          // onRemove，右键会完全打不开，等于把移除入口弄没了
+          onSecondaryTapDown: onContextAction == null && onRemove == null
               ? null
               : (TapDownDetails details) => unawaited(
                   _showContextMenu(context, details.globalPosition),

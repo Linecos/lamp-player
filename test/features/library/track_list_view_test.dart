@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lamp_player/src/common/widgets/album_cover.dart';
@@ -14,6 +15,8 @@ Future<void> _pump(
   bool withFavorite = false,
   bool favored = false,
   String? playingPath,
+  double textScale = 1,
+  ValueChanged<Track>? onRemove,
 }) async {
   tester.view.physicalSize = Size(width, 600);
   tester.view.devicePixelRatio = 1;
@@ -23,6 +26,14 @@ Future<void> _pump(
   await tester.pumpWidget(
     MaterialApp(
       theme: AppTheme.light(AppTheme.defaultSeed),
+      // 系统文字放大（Windows 辅助功能 → 文本大小）走 MediaQuery 这一层
+      builder: (BuildContext context, Widget? child) => textScale == 1
+          ? child!
+          : MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(textScale)),
+              child: child!,
+            ),
       home: Scaffold(
         body: TrackListView(
           tracks: <Track>[
@@ -35,6 +46,7 @@ Future<void> _pump(
           ],
           onPlay: (Track _) {},
           playingPath: playingPath,
+          onRemove: onRemove,
           onToggleFavorite: withFavorite ? (Track _) {} : null,
           favoritePaths: favored ? <String>{'/music/夜航.mp3'} : const <String>{},
         ),
@@ -67,6 +79,44 @@ void main() {
     final Rect album = tester.getRect(find.text('夜之专辑'));
     expect(album.left, greaterThan(artist.right), reason: '专辑在标题列右侧');
     expect(album.center.dy, closeTo(title.center.dy, 24), reason: '与标题同一水平带');
+  });
+
+  testWidgets('系统文字放大后行高跟着长，两行字不被挤出去', (WidgetTester tester) async {
+    // Windows「辅助功能 → 文本大小」调到 150% 就会命中：行高写死 66 时，
+    // 卡片里那两行字要 66，超出 2px，行上露出黄黑条纹；200% 时超出 24px
+    for (final double scale in <double>[1.5, 2.0]) {
+      await _pump(tester, textScale: scale);
+      expect(tester.takeException(), isNull, reason: '$scale 倍下不该溢出');
+
+      final ListView list = tester.widget<ListView>(find.byType(ListView));
+      expect(
+        list.itemExtent,
+        greaterThan(TrackListView.rowExtent),
+        reason: '$scale 倍下每行要比 66 高',
+      );
+    }
+  });
+
+  testWidgets('1.0 倍下行高还是 66', (WidgetTester tester) async {
+    await _pump(tester);
+    final ListView list = tester.widget<ListView>(find.byType(ListView));
+    expect(list.itemExtent, TrackListView.rowExtent);
+  });
+
+  testWidgets('只传 onRemove 时右键照样出菜单', (WidgetTester tester) async {
+    // 菜单里「从歌单中移除」只依赖 onRemove：挂载条件若只看 onContextAction，
+    // 只传 onRemove 的列表右键会完全打不开，等于没有移除入口
+    await _pump(tester, onRemove: (Track _) {});
+
+    final TestGesture gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await gesture.down(tester.getCenter(find.text('夜航')));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(find.text('从歌单中移除'), findsOneWidget);
   });
 
   testWidgets('序号在自己的格子里居中，和封面之间留出间距', (WidgetTester tester) async {

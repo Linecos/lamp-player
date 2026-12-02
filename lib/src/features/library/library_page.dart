@@ -2500,7 +2500,8 @@ class _LibraryPageState extends State<LibraryPage>
       return;
     }
     final ScrollPosition position = scroll.position;
-    const double row = TrackListView.rowExtent;
+    // 行高跟系统文字缩放走，跟列表用的是同一个算法，否则放大后定位会偏
+    final double row = TrackListView.rowExtentFor(context);
     // 列表底部给播放岛让了位，居中得按「没被盖住的那截」算，否则目标偏低
     final double visibleHeight =
         position.viewportDimension - PlayerBar.occupiedHeight - 8;
