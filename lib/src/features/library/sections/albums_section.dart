@@ -84,6 +84,10 @@ extension _AlbumsSection on _LibraryPageState {
   Widget _buildAlbumDetail(BuildContext context, AlbumGroup group) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
+    // 副标题（歌手 · 数量 · 时长）共用这一档
+    final TextStyle? meta = theme.textTheme.bodyMedium?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
     // 展示 / 播放 / 多选都用这一份：用户按标题排过序，播放顺序也要跟着，
     // 否则「播放全部」和眼睛看到的顺序对不上。
     //
@@ -152,12 +156,28 @@ extension _AlbumsSection on _LibraryPageState {
                               style: theme.textTheme.headlineSmall,
                             ),
                             const SizedBox(height: Spacing.xs),
-                            Text(
-                              '${group.artist} · ${group.tracks.length} 首 · '
-                              '${formatDuration(group.durationSecs)}',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
+                            // 歌手名可点：专辑页也是找人的入口，「这张谁唱的」
+                            // 光看着没用，点一下应该能进那位歌手的详情
+                            Row(
+                              children: <Widget>[
+                                Flexible(
+                                  child: _ArtistNameLink(
+                                    key: const ValueKey<String>(
+                                      'album-detail-artist',
+                                    ),
+                                    name: group.artist,
+                                    style: meta,
+                                    onTap: () =>
+                                        unawaited(_openArtistFromAlbum(group)),
+                                  ),
+                                ),
+                                const SizedBox(width: Spacing.xxs),
+                                Text(
+                                  '· ${group.tracks.length} 首 · '
+                                  '${formatDuration(group.durationSecs)}',
+                                  style: meta,
+                                ),
+                              ],
                             ),
                             const SizedBox(height: Spacing.md),
                             Row(
@@ -267,5 +287,80 @@ extension _AlbumsSection on _LibraryPageState {
       );
     }
     return builder();
+  }
+
+  /// 专辑详情里点歌手名：切到「艺术家」分区并进那位歌手的详情。
+  ///
+  /// 多艺术家（标签里用 `/` 隔开）先弹窗选一位——直接跳只会落到「A/B」这个
+  /// 并不存在的合体艺术家上。与播放岛、正在播放页同一套规则。
+  ///
+  /// 返回时靠 `_detailReturnSection` 回到这张专辑，不会停在艺术家列表上。
+  Future<void> _openArtistFromAlbum(AlbumGroup group) async {
+    final List<String> artists = splitArtistTag(group.artist);
+    if (artists.isEmpty) {
+      return;
+    }
+    String picked = artists.first;
+    if (artists.length > 1) {
+      final String? chosen = await showArtistPickerDialog(
+        context,
+        artists: artists,
+      );
+      if (chosen == null || !mounted) {
+        return;
+      }
+      picked = chosen;
+    }
+    _jumpToDetail(
+      section: LibrarySection.artists,
+      pop: false,
+      select: () => _selectedArtist = picked,
+    );
+  }
+}
+
+/// 专辑详情副标题里的歌手名：鼠标停上去提亮并划一道下划线，点进歌手详情。
+///
+/// 不用 `TextButton`：那会给这里铺一枚胶囊高亮，压在三行标题信息里很抢眼。
+class _ArtistNameLink extends StatefulWidget {
+  const _ArtistNameLink({
+    super.key,
+    required this.name,
+    required this.style,
+    required this.onTap,
+  });
+
+  final String name;
+  final TextStyle? style;
+  final VoidCallback onTap;
+
+  @override
+  State<_ArtistNameLink> createState() => _ArtistNameLinkState();
+}
+
+class _ArtistNameLinkState extends State<_ArtistNameLink> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Text(
+          widget.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: widget.style?.copyWith(
+            color: _hovered ? scheme.primary : null,
+            decoration: _hovered ? TextDecoration.underline : null,
+            decorationColor: scheme.primary,
+          ),
+        ),
+      ),
+    );
   }
 }

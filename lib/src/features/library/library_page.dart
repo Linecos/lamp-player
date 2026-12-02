@@ -44,6 +44,7 @@ import '../player/playback_service.dart';
 import '../player/player_bar.dart';
 import '../../app/app_lifecycle.dart';
 import '../../app/image_cache_config.dart';
+import '../player/artist_picker_dialog.dart';
 import '../player/equalizer.dart';
 import '../player/equalizer_dialog.dart';
 import '../player/lyric_alignment.dart';

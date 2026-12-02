@@ -1155,6 +1155,35 @@ void main() {
     expect(find.text('夜之专辑'), findsWidgets);
   });
 
+  testWidgets('专辑详情的歌手名可以点进歌手详情', (WidgetTester tester) async {
+    await pumpLibrary(tester, tracks: twoTracks());
+
+    // 借「点专辑名」先进到这张专辑的详情
+    await tester.tap(find.text('夜之专辑'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('返回'), findsOneWidget);
+
+    // 副标题里的歌手名是个链接
+    final Finder artist = find.byKey(
+      const ValueKey<String>('album-detail-artist'),
+    );
+    expect(artist, findsOneWidget);
+    expect(find.text('林间电台'), findsWidgets);
+
+    await tester.tap(artist);
+    await tester.pumpAndSettle();
+
+    // 落到这位歌手的详情：头部有歌曲 / 专辑两个数字
+    expect(find.byType(TrackListView), findsOneWidget);
+    expect(find.text('1 首歌曲'), findsOneWidget);
+    expect(find.text('1 张专辑'), findsOneWidget);
+
+    // 返回回到的是那张专辑，不是艺术家列表
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(find.text('夜航'), findsWidgets, reason: '回到专辑详情');
+  });
+
   testWidgets('长按序号就能拖动排序，行尾不再有六点把手', (WidgetTester tester) async {
     final FakeSessionStore session = FakeSessionStore();
     await pumpLibrary(
