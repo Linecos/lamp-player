@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../../common/formatters/duration.dart';
 import '../../common/widgets/album_cover.dart';
 import '../../common/widgets/cover_shape.dart';
+import '../../common/widgets/link_text.dart';
 import '../../common/widgets/slim_slider.dart';
 import '../../rust/api/model.dart';
 import '../library/library_sort.dart';
@@ -459,46 +460,30 @@ class _PlayerBarLeft extends StatelessWidget {
     ColorScheme scheme,
     String subtitle,
   ) {
-    final Widget text = Text(
-      subtitle,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      // 与曲库列表的副标题同一档（bodyMedium + onSurfaceVariant）：播放岛
-      // 原来用 bodySmall，比列表里小一号，两处并排看着不是一套字
-      style: Theme.of(context).textTheme.bodyMedium
-          ?.copyWith(color: scheme.onSurfaceVariant),
-    );
+    // 与曲库列表的副标题同一档（bodyMedium + onSurfaceVariant）：播放岛
+    // 原来用 bodySmall，比列表里小一号，两处并排看着不是一套字
+    final TextStyle? style = Theme.of(context).textTheme.bodyMedium
+        ?.copyWith(color: scheme.onSurfaceVariant);
     final Track? current = track;
     final void Function(Track track, String artist)? open = onOpenArtist;
     if (current == null || open == null) {
       // 不可点时也要补上同样的左内边距，否则和歌名差 8 个字宽
       return Padding(
         padding: const EdgeInsets.only(left: Spacing.xs, top: 2, bottom: 2),
-        child: text,
+        child: Text(
+          subtitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: style,
+        ),
       );
     }
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: InkWell(
-        key: const ValueKey<String>('player-bar-open-artist'),
-        // 圆角不能取 Radii.xs(16)：那一档是给卡片用的，套在二十来像素高的
-        // 一行字上就成了胶囊，弧线直接切进字里。8 才是这种小块该有的角
-        borderRadius: BorderRadius.circular(8),
-        hoverColor: scheme.onSurface.withValues(alpha: 0.08),
-        onTap: () => unawaited(_openArtist(context, current, open)),
-        // 左右各留 8、上下 2：高亮框比文字宽出一圈，字才不会被圆角啃掉。
-        // 再给一个最小宽度，短名字也不会缩成一小坨
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 72),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Spacing.xs,
-              vertical: 2,
-            ),
-            child: Align(alignment: Alignment.centerLeft, child: text),
-          ),
-        ),
-      ),
+    return LinkText(
+      key: const ValueKey<String>('player-bar-open-artist'),
+      text: subtitle,
+      style: style,
+      minWidth: 72,
+      onTap: () => unawaited(_openArtist(context, current, open)),
     );
   }
 

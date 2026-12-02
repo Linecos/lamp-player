@@ -17,6 +17,7 @@ import '../../common/widgets/toast_pill.dart';
 import '../../common/ui_clock.dart';
 import '../../common/widgets/album_cover.dart';
 import '../../common/widgets/cover_shape.dart';
+import '../../common/widgets/link_text.dart';
 import '../../common/widgets/marquee_title.dart';
 import '../../common/widgets/slim_slider.dart';
 import '../../rust/api/lyrics.dart' as lyrics_api;
@@ -1126,8 +1127,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         Flexible(
-          child: _MetaLink(
-            key: const ValueKey<String>('now-playing-artist'),
+          child: _metaLink(
+            keyName: 'now-playing-artist',
             text: trackArtist(track),
             style: style,
             tooltip: artists.length > 1 ? '选择要查看的艺术家' : '查看艺术家',
@@ -1145,8 +1146,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
         if (album.isNotEmpty) ...<Widget>[
           Text('-', style: style),
           Flexible(
-            child: _MetaLink(
-              key: const ValueKey<String>('now-playing-album'),
+            child: _metaLink(
+              keyName: 'now-playing-album',
               text: album,
               style: style,
               tooltip: '查看专辑',
@@ -1162,6 +1163,31 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
           ),
         ],
       ],
+    );
+  }
+
+  /// 副标题里的一个可点名字；回调为空时只是普通文字（不留热区）。
+  Widget _metaLink({
+    required String keyName,
+    required String text,
+    required TextStyle style,
+    required VoidCallback? onTap,
+    String? tooltip,
+  }) {
+    if (onTap == null) {
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    return LinkText(
+      key: ValueKey<String>(keyName),
+      text: text,
+      style: style,
+      tooltip: tooltip,
+      onTap: onTap,
     );
   }
 
@@ -1916,71 +1942,6 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
         );
       },
     );
-  }
-}
-
-/// 曲目信息行里的可点文字（歌手 / 专辑）。
-///
-/// 悬停时变主题色 + 下划线、光标变手型；[onTap] 为空时退化成普通文本，
-/// 排版完全一致——能点与不能点只在鼠标移上去时才该有区别。
-class _MetaLink extends StatefulWidget {
-  const _MetaLink({
-    super.key,
-    required this.text,
-    required this.style,
-    this.tooltip,
-    this.onTap,
-  });
-
-  final String text;
-  final TextStyle style;
-  final String? tooltip;
-  final VoidCallback? onTap;
-
-  @override
-  State<_MetaLink> createState() => _MetaLinkState();
-}
-
-class _MetaLinkState extends State<_MetaLink> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final Color accent = Theme.of(context).colorScheme.primary;
-    final bool enabled = widget.onTap != null;
-    final Widget label = Text(
-      widget.text,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: _hovered && enabled
-          ? widget.style.copyWith(
-              color: accent,
-              decoration: TextDecoration.underline,
-              decorationColor: accent,
-            )
-          : widget.style,
-    );
-    if (!enabled) {
-      return label;
-    }
-    final Widget link = MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (PointerEnterEvent _) => setState(() => _hovered = true),
-      onExit: (PointerExitEvent _) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: label,
-      ),
-    );
-    final String? tooltip = widget.tooltip;
-    return tooltip == null
-        ? link
-        : Tooltip(
-            message: tooltip,
-            waitDuration: const Duration(milliseconds: 600),
-            child: link,
-          );
   }
 }
 

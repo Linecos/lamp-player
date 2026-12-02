@@ -161,12 +161,13 @@ extension _AlbumsSection on _LibraryPageState {
                             Row(
                               children: <Widget>[
                                 Flexible(
-                                  child: _ArtistNameLink(
+                                  child: LinkText(
                                     key: const ValueKey<String>(
                                       'album-detail-artist',
                                     ),
-                                    name: group.artist,
+                                    text: group.artist,
                                     style: meta,
+                                    tooltip: '查看艺术家',
                                     onTap: () =>
                                         unawaited(_openArtistFromAlbum(group)),
                                   ),
@@ -315,52 +316,6 @@ extension _AlbumsSection on _LibraryPageState {
       section: LibrarySection.artists,
       pop: false,
       select: () => _selectedArtist = picked,
-    );
-  }
-}
-
-/// 专辑详情副标题里的歌手名：鼠标停上去提亮并划一道下划线，点进歌手详情。
-///
-/// 不用 `TextButton`：那会给这里铺一枚胶囊高亮，压在三行标题信息里很抢眼。
-class _ArtistNameLink extends StatefulWidget {
-  const _ArtistNameLink({
-    super.key,
-    required this.name,
-    required this.style,
-    required this.onTap,
-  });
-
-  final String name;
-  final TextStyle? style;
-  final VoidCallback onTap;
-
-  @override
-  State<_ArtistNameLink> createState() => _ArtistNameLinkState();
-}
-
-class _ArtistNameLinkState extends State<_ArtistNameLink> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final ColorScheme scheme = Theme.of(context).colorScheme;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Text(
-          widget.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: widget.style?.copyWith(
-            color: _hovered ? scheme.primary : null,
-            decoration: _hovered ? TextDecoration.underline : null,
-            decorationColor: scheme.primary,
-          ),
-        ),
-      ),
     );
   }
 }
