@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lamp_player/src/features/player/desktop_lyric_cue.dart';
 import 'package:lamp_player/src/features/player/lyric_alignment.dart';
 import 'package:lamp_player/src/features/player/lyrics_view.dart';
 import 'package:lamp_player/src/rust/api/lyrics.dart';
@@ -101,7 +102,7 @@ void main() {
     test('逐字高亮收到最后一个字就停，不吃后面的空白', () {
       // 第三句 16.0 开口、最后一个字 16.2 起，下一句 25.9 才来
       final LyricLine line = _song()[2];
-      final int endMs = lineSungEndMs(line);
+      final int endMs = karaokeLineEndMs(line);
       expect(endMs, greaterThan(16200), reason: '最后一个字还要有个名目时长');
       expect(endMs, lessThan(25900), reason: '不能一路吃到下一句开口');
       expect(endMs - 16200, lessThanOrEqualTo(600), reason: '名目时长要收着');
@@ -123,7 +124,7 @@ void main() {
         translation: '',
       );
       expect(lineSungEnd(withMarker), closeTo(16.2, 1e-9));
-      expect(lineSungEndMs(withMarker), lessThan(25900));
+      expect(karaokeLineEndMs(withMarker), lessThan(25900));
     });
 
     test('间奏时整行已经填满：逐字不再跟着空白继续走', () {
@@ -135,7 +136,7 @@ void main() {
       final Path at20 = karaokeFillPath(
         boxes: boxes,
         times: times,
-        lineEndMs: lineSungEndMs(_song()[2]),
+        lineEndMs: karaokeLineEndMs(_song()[2]),
         positionMs: 20000,
         from: 0,
         to: times.length,

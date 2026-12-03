@@ -73,11 +73,39 @@ String desktopSecondLineAt(
   return lyrics.lines[next].text;
 }
 
+int lastSungWordIndexOf(LyricLine line) {
+  final List<LyricWord> words = line.words;
+  for (int i = words.length - 1; i >= 0; i -= 1) {
+    if (words[i].text.trim().isNotEmpty) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+int karaokeLineEndMs(LyricLine line) {
+  final int index = lastSungWordIndexOf(line);
+  if (index < 0) {
+    return line.endMs.toInt();
+  }
+  final int end = line.words[index].timeMs.toInt();
+  if (index == 0) {
+    return end + 120;
+  }
+  int prev = index - 1;
+  while (prev >= 0 && line.words[prev].text.trim().isEmpty) {
+    prev -= 1;
+  }
+  final int gap = prev < 0 ? 120 : end - line.words[prev].timeMs.toInt();
+  return end + gap.clamp(40, 600);
+}
+
 /// 本行已经唱到整行宽度的多少（0..1），用来给桌面歌词做逐字裁切。
 ///
 /// 和正在播放页同一个算法：每个字占 `weights[i]` 的宽度，字内按「到下一个字的
 /// 时间」线性推进；唱完的部分整块计入，正在唱的那个字按比例计入。
-/// `lineEndMs` 是最后一个字的结束时间。
+/// `lineEndMs` 传 [karaokeLineEndMs]——也就是最后一个字收声的时刻，不是下一句
+/// 的起点。
 double karaokeFillRatio({
   required List<int> times,
   required List<double> weights,

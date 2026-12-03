@@ -87,6 +87,39 @@ void main() {
     expect(ratio(9000), 1, reason: '超出也不该溢出');
   });
 
+  test('间奏里最后一个字唱完就收满，不跟着空白慢慢走', () {
+    // 这一句 16.0 开口、最后一个字 16.2 起，下一句 25.9 才来
+    final LyricLine line = LyricLine(
+      timeMs: 16000,
+      endMs: 25900,
+      text: '第三句',
+      words: const <LyricWord>[
+        LyricWord(timeMs: 16000, text: '第'),
+        LyricWord(timeMs: 16200, text: '三'),
+      ],
+      translation: '',
+    );
+    // 收声时刻按「最后一个字 + 名目时长」算，不是 next line 的起点
+    final int endMs = karaokeLineEndMs(line);
+    expect(endMs, greaterThan(16200));
+    expect(endMs, lessThan(25900), reason: '不能一路吃到下一句开口');
+
+    const List<int> times = <int>[16000, 16200];
+    const List<double> weights = <double>[10, 10];
+    double ratio(double ms) => karaokeFillRatio(
+      times: times,
+      weights: weights,
+      lineEndMs: endMs,
+      positionMs: ms,
+    );
+
+    expect(ratio(16200), closeTo(0.5, 0.01), reason: '第二个字刚开口');
+    expect(ratio(endMs.toDouble()), 1, reason: '最后一个字收声即整行填满');
+    // 间奏正中（20 秒）已经填满——桌面歌词停在这里等下一句，不再有字往前爬
+    expect(ratio(20000), 1);
+    expect(ratio(25900), 1);
+  });
+
   test('字宽不等时按实际宽度计', () {
     const List<int> times = <int>[0, 1000];
     const List<double> weights = <double>[10, 30];

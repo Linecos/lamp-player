@@ -11,6 +11,7 @@ import '../../common/paint_cache.dart';
 import '../../common/scroll/smooth_scroll.dart';
 import '../../common/ui_clock.dart';
 import '../../rust/api/lyrics.dart' as lyrics_api;
+import 'desktop_lyric_cue.dart';
 import 'lyric_alignment.dart';
 import '../../theme/tokens.dart';
 
@@ -1798,57 +1799,18 @@ LyricInterlude? lyricInterludeAt(
   );
 }
 
-/// 最后一个**有字**的逐字片段的下标；没有逐字轴返回 -1。
-///
-/// LRC 每行末尾常有 `[mm:ss.xx]` 这种「只有时间、没有字」的标签（标的是这一行的
-/// 结束时刻），Rust 侧会把它也当成一个字。拿它当收声时刻的话，间奏又会整段
-/// 「还在唱」——所以往下找有字的那个。
-int _lastSungWordIndex(lyrics_api.LyricLine line) {
-  final List<lyrics_api.LyricWord> words = line.words;
-  for (int i = words.length - 1; i >= 0; i -= 1) {
-    if (words[i].text.trim().isNotEmpty) {
-      return i;
-    }
-  }
-  return -1;
-}
-
 /// 这一句唱到哪一秒结束（秒）。
 ///
 /// **不能用 `LyricLine.endMs`**：Rust 侧把 `end_ms` 取成下一句的起始时间，行与行
-/// 首尾相接，拿它减开始时间永远是 0，空白一条都算不出来。真正的收声时刻只有逐字
-/// 轴知道——最后一个字的起点（这个字自己的时长未知，差那零点几秒无所谓）。
-/// 没有逐字轴时没法判断，返回 `null`，宁可不显示。
+
+/// [lastSungWordIndexOf] / [karaokeLineEndMs]。
 @visibleForTesting
 double? lineSungEnd(lyrics_api.LyricLine line) {
-  final int index = _lastSungWordIndex(line);
+  final int index = lastSungWordIndexOf(line);
   if (index < 0) {
     return null;
   }
   return line.words[index].timeMs.toInt() / 1000;
-}
-
-/// 逐字高亮该收到哪一刻（毫秒）。
-///
-/// 同样不能用 `endMs`（= 下一句起点）：那样最后一个字会在整个间奏里慢慢填，
-/// 看上去「间奏期间逐字还在上一句末尾走」。最后一个字没有 duration，按前一个有字
-/// 片段的间隔估一个名目时长，让它在唱完后立刻收满。
-@visibleForTesting
-int lineSungEndMs(lyrics_api.LyricLine line) {
-  final int index = _lastSungWordIndex(line);
-  if (index < 0) {
-    return line.endMs.toInt();
-  }
-  final int end = line.words[index].timeMs.toInt();
-  if (index == 0) {
-    return end + 120;
-  }
-  int prev = index - 1;
-  while (prev >= 0 && line.words[prev].text.trim().isEmpty) {
-    prev -= 1;
-  }
-  final int gap = prev < 0 ? 120 : end - line.words[prev].timeMs.toInt();
-  return end + gap.clamp(40, 600);
 }
 
 /// 一次换行：整列已经 `jumpTo` 到位，各行按 [deltaY] 把自己推回去再弹回。
@@ -2317,7 +2279,7 @@ class _LyricLineView extends StatelessWidget {
         words: line.words,
         // **不能用 line.endMs**（= 下一句起点）：那样最后一个字会在整个间奏里
         // 慢慢填，看着像「间奏时逐字还在上一句末尾走」
-        lineEndMs: lineSungEndMs(line),
+        lineEndMs: karaokeLineEndMs(line),
         position: position,
         style: style,
         // 底色是「还没唱到」的部分。要和已唱的白拉开差距才看得出唱到哪了，

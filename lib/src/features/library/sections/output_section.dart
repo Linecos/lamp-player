@@ -401,7 +401,7 @@ extension _OutputSection on _LibraryPageState {
         for (final lyrics_api.LyricWord word in words) word.timeMs.toInt(),
       ];
       _karaokeWeights = _measureKaraokeWeights(line.text, words);
-      _karaokeEndMs = line.endMs.toInt();
+      _karaokeEndMs = karaokeLineEndMs(line);
     }
     final List<int>? times = _karaokeTimes;
     final List<double>? weights = _karaokeWeights;
