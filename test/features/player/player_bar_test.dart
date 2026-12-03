@@ -86,6 +86,7 @@ Future<void> _pumpBar(
   bool shuffle = false,
   VoidCallback? onOpenNowPlaying,
   void Function(Track track, String artist)? onOpenArtist,
+  String? Function(String artist)? artistCoverOf,
   ValueListenable<List<double>>? spectrum,
 }) async {
   tester.view.physicalSize = Size(width, 600);
@@ -120,6 +121,7 @@ Future<void> _pumpBar(
             shuffle: shuffle,
             onOpenNowPlaying: onOpenNowPlaying,
             onOpenArtist: onOpenArtist,
+            artistCoverOf: artistCoverOf,
             spectrum: spectrum,
           ),
         ),
@@ -860,6 +862,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(nowPlaying, 1, reason: '点歌名仍然打开正在播放页');
     expect(opened, hasLength(1));
+  });
+
+  testWidgets('多艺术家弹窗每行带头像，与正在播放页同一个弹窗', (WidgetTester tester) async {
+    await _pumpBar(
+      tester,
+      track: sampleTrack(
+        title: 'Love Me Not',
+        artist: 'Bao The Whale/Overspace',
+      ),
+      onOpenArtist: (Track track, String artist) {},
+      artistCoverOf: (String name) => '/covers/$name.png',
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('player-bar-open-artist')),
+    );
+    await tester.pumpAndSettle();
+
+    final Finder dialog = find.byKey(
+      const ValueKey<String>('artist-picker-dialog'),
+    );
+    expect(dialog, findsOneWidget);
+    // 有封面就用封面：以前播放岛这条路上没传取图回调，两位候选都只剩首字母
+    expect(
+      find.descendant(of: dialog, matching: find.byType(AlbumCover)),
+      findsNWidgets(2),
+    );
   });
 
   testWidgets('艺术家高亮比文字宽出一圈，不是贴字的胶囊', (WidgetTester tester) async {

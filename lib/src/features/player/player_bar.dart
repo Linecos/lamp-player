@@ -87,6 +87,7 @@ class PlayerBar extends StatelessWidget {
     this.onCyclePlayMode,
     this.onOpenNowPlaying,
     this.onOpenArtist,
+    this.artistCoverOf,
     this.spectrum,
     this.volumePanelPeek,
   });
@@ -149,6 +150,12 @@ class PlayerBar extends StatelessWidget {
   ///
   /// 多艺术家（标签里用 `/` 隔开）时先弹窗选一位，和正在播放页同一套。
   final void Function(Track track, String artist)? onOpenArtist;
+
+  /// 按名字取艺术家头像，给多艺术家选择弹窗的每一行用。
+  ///
+  /// 不传的话弹窗里只剩首字母——同一个弹窗从正在播放页打开时有头像、从播放岛
+  /// 打开时没有，看着像两套东西。
+  final String? Function(String artist)? artistCoverOf;
 
   @override
   Widget build(BuildContext context) {
@@ -221,6 +228,7 @@ class PlayerBar extends StatelessWidget {
                         isAvailable: isAvailable,
                         onOpenNowPlaying: onOpenNowPlaying,
                         onOpenArtist: onOpenArtist,
+                        artistCoverOf: artistCoverOf,
                         spectrum: spectrum,
                       ),
                     ),
@@ -424,6 +432,7 @@ class _PlayerBarLeft extends StatelessWidget {
     required this.isAvailable,
     required this.onOpenNowPlaying,
     this.onOpenArtist,
+    this.artistCoverOf,
     this.spectrum,
   });
 
@@ -438,6 +447,9 @@ class _PlayerBarLeft extends StatelessWidget {
 
   /// 点艺术家名跳到艺术家详情（见 [PlayerBar.onOpenArtist]）
   final void Function(Track track, String artist)? onOpenArtist;
+
+  /// 多艺术家弹窗里每行的头像（见 [PlayerBar.artistCoverOf]）
+  final String? Function(String artist)? artistCoverOf;
 
   /// 封面边长
   static const double _coverSize = playerBarCoverSize;
@@ -502,6 +514,8 @@ class _PlayerBarLeft extends StatelessWidget {
     final String? picked = await showArtistPickerDialog(
       context,
       artists: artists,
+      // 每一行带上这位艺术家的头像：和正在播放页打开的是同一个弹窗
+      coverPathOf: artistCoverOf,
     );
     if (picked != null) {
       open(track, picked);

@@ -3279,6 +3279,8 @@ class _LibraryPageState extends State<LibraryPage>
       onCyclePlayMode: _cyclePlayMode,
       onOpenNowPlaying: () => unawaited(_openNowPlaying()),
       onOpenArtist: _openArtistFromPlayerBar,
+      // 多艺术家弹窗每行要头像：和正在播放页那条路用同一个取图函数
+      artistCoverOf: _artistCoverOf,
       // 长按播放键定位：只在当前分区有可定位列表、且确实有曲目在播时接上
       // 无条件接上：定位函数内部会判断当前分区有没有可定位列表
       onLocateCurrent: _locateCurrentTrack,

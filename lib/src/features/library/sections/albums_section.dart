@@ -306,6 +306,8 @@ extension _AlbumsSection on _LibraryPageState {
       final String? chosen = await showArtistPickerDialog(
         context,
         artists: artists,
+        // 和播放岛 / 正在播放页同一个弹窗：每一行带这位歌手的头像
+        coverPathOf: _artistCoverOf,
       );
       if (chosen == null || !mounted) {
         return;
