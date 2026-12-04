@@ -529,14 +529,14 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           _coverBox(scheme, side, picked),
-          const SizedBox(height: Spacing.sm),
-          Text(
-            picked == null ? '点击封面可以换一张' : '保存后生效',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: picked == null ? scheme.onSurfaceVariant : scheme.primary,
+          if (picked != null) ...<Widget>[
+            const SizedBox(height: Spacing.sm),
+            Text(
+              '保存后生效',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.primary),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -555,46 +555,77 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
                 _coverPlaceholder(scheme, side),
           )
         : AlbumCover(path: widget.coverPath, size: side, radius: 12);
-    return Semantics(
-      button: true,
-      label: '更换封面',
-      child: Tooltip(
-        message: '点击更换封面',
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(Radii.sm),
-          child: Stack(
-            children: <Widget>[
-              image,
-              Positioned.fill(
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    key: const ValueKey<String>('metadata-cover-pick'),
-                    onTap: _pickCover,
-                    hoverColor: scheme.primary.withValues(alpha: 0.08),
-                  ),
-                ),
+    final bool hasCover = picked != null || widget.coverPath != null;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(Radii.sm),
+      child: Stack(
+        children: <Widget>[
+          image,
+          // 换图只认右下角那颗按钮：整张封面都能点的话，想放大时手一滑就换掉了
+          Positioned(
+            right: 6,
+            bottom: 6,
+            child: _coverAction(
+              key: const ValueKey<String>('metadata-cover-pick'),
+              scheme: scheme,
+              icon: Icons.photo_camera_outlined,
+              onTap: _pickCover,
+            ),
+          ),
+          if (hasCover)
+            Positioned(
+              left: 6,
+              bottom: 6,
+              child: _coverAction(
+                key: const ValueKey<String>('metadata-cover-zoom'),
+                scheme: scheme,
+                icon: Icons.zoom_in,
+                onTap: () => _showCoverPreview(picked ?? widget.coverPath!),
               ),
-              // 右下角一个小相机：光靠「悬停变亮」不够，得让人一眼看出能点
-              Positioned(
-                right: 6,
-                bottom: 6,
-                child: IgnorePointer(
-                  child: Container(
-                    padding: const EdgeInsets.all(5),
-                    decoration: BoxDecoration(
-                      color: scheme.surface.withValues(alpha: 0.86),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.photo_camera_outlined,
-                      size: 15,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 封面角上的小圆钮：换图在右下、放大在左下。
+  ///
+  /// 不给 tooltip：图标本身够直白，鼠标一停就弹字反而挡着封面。
+  Widget _coverAction({
+    required Key key,
+    required ColorScheme scheme,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: scheme.surface.withValues(alpha: 0.86),
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: key,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Icon(icon, size: 16, color: scheme.onSurfaceVariant),
+        ),
+      ),
+    );
+  }
+
+  /// 点左下角放大看封面：点任意处关掉
+  Future<void> _showCoverPreview(String path) {
+    return showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      builder: (BuildContext dialogContext) => GestureDetector(
+        onTap: () => Navigator.of(dialogContext).pop(),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640, maxHeight: 640),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(Radii.sm),
+              child: AlbumCover(path: path, size: 640, radius: 0),
+            ),
           ),
         ),
       ),

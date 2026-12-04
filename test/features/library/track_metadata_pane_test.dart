@@ -205,7 +205,7 @@ void main() {
     );
   });
 
-  testWidgets('点封面才去选图，选完先显示新图，保存前不落盘', (WidgetTester tester) async {
+  testWidgets('点右下角相机才去选图，点封面本身不换图', (WidgetTester tester) async {
     int picks = 0;
     await _open(
       tester,
@@ -215,13 +215,45 @@ void main() {
       },
     );
 
-    expect(find.text('点击封面可以换一张'), findsOneWidget);
+    // 平时不写「点击封面换一张」：换图靠右下角那颗按钮
+    expect(find.text('点击封面可以换一张'), findsNothing);
+
+    // 点封面本身不再触发（否则想放大时手一滑就把图换了）
+    await tester.tap(find.byType(AlbumCover), warnIfMissed: false);
+    await tester.pump();
+    expect(picks, 0);
+
     await tester.tap(find.byKey(const ValueKey<String>('metadata-cover-pick')));
     await tester.pump();
 
     expect(picks, 1);
     expect(find.text('保存后生效'), findsOneWidget, reason: '提示要跟着变，否则用户不知道有没有生效');
     expect(find.byType(AlbumCover), findsNothing, reason: '预览换成选中的那张');
+  });
+
+  testWidgets('有封面时左下角能放大，点空白处关掉', (WidgetTester tester) async {
+    await _open(tester, coverPath: r'D://Pictures//cover.png');
+    expect(
+      find.byKey(const ValueKey<String>('metadata-cover-zoom')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey<String>('metadata-cover-zoom')));
+    await tester.pumpAndSettle();
+    // 大图弹窗：缩略图 + 大图两份 AlbumCover
+    expect(find.byType(AlbumCover), findsNWidgets(2));
+
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlbumCover), findsOneWidget);
+  });
+
+  testWidgets('没有封面时不显示放大按钮', (WidgetTester tester) async {
+    await _open(tester);
+    expect(
+      find.byKey(const ValueKey<String>('metadata-cover-zoom')),
+      findsNothing,
+    );
   });
 
   testWidgets('保存时把新封面路径一起交出去', (WidgetTester tester) async {
