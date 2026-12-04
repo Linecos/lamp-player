@@ -22,9 +22,12 @@ Future<TrackLyrics> lyricsLoad({
   embeddedFirst: embeddedFirst,
 );
 
-/// 读取歌词原文：旁载优先，其次内嵌。没有歌词返回空结构，不报错。
-Future<RawLyrics> lyricsReadRaw({required String path}) =>
-    RustLib.instance.api.crateApiLyricsLyricsReadRaw(path: path);
+/// 读取歌词原文。没有歌词返回空结构，不报错。
+Future<RawLyrics> lyricsReadRaw({required String path, String? target}) =>
+    RustLib.instance.api.crateApiLyricsLyricsReadRaw(
+      path: path,
+      target: target,
+    );
 
 /// 整体平移歌词时间戳（单位毫秒，负数提前 / 正数延后），返回新文本。
 ///

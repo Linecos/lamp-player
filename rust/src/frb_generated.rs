@@ -1398,11 +1398,12 @@ fn wire__crate__api__lyrics__lyrics_read_raw_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_path = <String>::sse_decode(&mut deserializer);
+            let api_target = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || {
-                        let output_ok = crate::api::lyrics::lyrics_read_raw(api_path)?;
+                        let output_ok = crate::api::lyrics::lyrics_read_raw(api_path, api_target)?;
                         std::result::Result::Ok(output_ok)
                     })(),
                 )

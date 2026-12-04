@@ -3391,6 +3391,14 @@ class _LibraryPageState extends State<LibraryPage>
           lyrics_api.lyricsShiftRaw(text: text, deltaMs: deltaMs),
       onPreviewLyric: (int positionMs) => _previewLyric(track, positionMs),
       onStopPreviewLyric: () => unawaited(_playback.pause()),
+      // 切「.lrc / 音频标签」时按目标重读，内容跟着换
+      onReadLyrics: (String target) async {
+        final lyrics_api.RawLyrics raw = await lyrics_api.lyricsReadRaw(
+          path: track.path,
+          target: target,
+        );
+        return (text: raw.text, source: raw.source);
+      },
       onPickCover: _pickMetadataCover,
       onSave: (MetadataDraft draft) => _saveMetadata(track, draft),
       onClose: _closeMetadataEditor,

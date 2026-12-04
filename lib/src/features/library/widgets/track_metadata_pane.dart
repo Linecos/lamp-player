@@ -38,6 +38,7 @@ class TrackMetadataPane extends StatefulWidget {
     required this.onShiftLyrics,
     this.onPreviewLyric,
     this.onStopPreviewLyric,
+    this.onReadLyrics,
     required this.onPickCover,
     required this.onSave,
     required this.onClose,
@@ -80,6 +81,13 @@ class TrackMetadataPane extends StatefulWidget {
 
   /// 停止试听（暂停）
   final VoidCallback? onStopPreviewLyric;
+
+  /// 按写入目标重读歌词：`sidecar` 只读 `.lrc`，`embedded` 只读音频标签。
+  ///
+  /// 切换「.lrc 文件 / 音频标签」时要跟着换内容——目标写哪儿就该看哪儿的那份，
+  /// 没有就是空的。
+  final Future<({String text, String source})> Function(String target)?
+  onReadLyrics;
 
   /// 选一张本地图片当封面，返回它的路径；用户取消返回 null。
   ///
@@ -151,6 +159,9 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
 
   /// 歌词写到哪儿：原本内嵌的就默认内嵌，否则默认旁载 `.lrc`
   late bool _embedLyrics = widget.lyricsSource == 'embedded';
+
+  /// 当前显示的歌词与来源：跟着写入目标走，切目标时重读
+  late String _lyricsSource = widget.lyricsSource;
 
   /// 用户新选的封面（本地图片路径）。图片先显示出来，保存时才真正写进文件
   String? _pickedCover;
@@ -232,12 +243,43 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
   }
 
   /// 点「编辑歌词…」：子窗返回新文本才覆盖，取消则原样留着
+  /// 切「.lrc 文件 / 音频标签」：内容跟着换。
+  Future<void> _switchLyricsTarget(bool embed) async {
+    if (_embedLyrics == embed || _saving) {
+      return;
+    }
+    setState(() => _embedLyrics = embed);
+    final Future<({String text, String source})> Function(String)? read =
+        widget.onReadLyrics;
+    if (read == null) {
+      return;
+    }
+    try {
+      final ({String text, String source}) raw = await read(
+        embed ? 'embedded' : 'sidecar',
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _lyrics = raw.text;
+        _lyricsSource = raw.source;
+      });
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('读取歌词失败：$error')));
+      }
+    }
+  }
+
   Future<void> _editLyrics() async {
     final String? edited = await showDialog<String>(
       context: context,
       builder: (BuildContext dialogContext) => LyricsEditorDialog(
         lyricsText: _lyrics,
-        lyricsSource: widget.lyricsSource,
+        // 用切过目标之后的那份来源：切到 .lrc 就该显示「暂无歌词」或「来自 .lrc」
+        lyricsSource: _lyricsSource,
         embedTarget: _embedLyrics,
         onShiftLyrics: widget.onShiftLyrics,
         onPreview: widget.onPreviewLyric,
@@ -692,7 +734,7 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
         .split('\n')
         .where((String line) => line.trim().isNotEmpty)
         .length;
-    final String sourceLabel = switch (widget.lyricsSource) {
+    final String sourceLabel = switch (_lyricsSource) {
       'sidecar' => '来自 .lrc',
       'embedded' => '来自文件内嵌',
       _ => '暂无歌词',
@@ -772,8 +814,7 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
                     selected: <bool>{_embedLyrics},
                     onSelectionChanged: _saving
                         ? null
-                        : (Set<bool> value) =>
-                              setState(() => _embedLyrics = value.first),
+                        : (Set<bool> value) => _switchLyricsTarget(value.first),
                   ),
                   OutlinedButton.icon(
                     onPressed: _editLyrics,

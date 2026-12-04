@@ -76,9 +76,13 @@ pub struct RawLyrics {
     pub source: String,
 }
 
-/// 读取歌词原文：旁载优先，其次内嵌。没有歌词返回空结构，不报错。
-pub fn lyrics_read_raw(path: String) -> Result<RawLyrics> {
-    match core::raw_text(Path::new(&path)) {
+/// 读取歌词原文。没有歌词返回空结构，不报错。
+pub fn lyrics_read_raw(path: String, target: Option<String>) -> Result<RawLyrics> {
+    let found = match target.as_deref() {
+        Some(side) => core::raw_text_from(Path::new(&path), side),
+        None => core::raw_text(Path::new(&path)),
+    };
+    match found {
         Some((text, source)) => Ok(RawLyrics {
             text,
             source: source.to_string(),

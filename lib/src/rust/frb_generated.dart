@@ -204,7 +204,10 @@ abstract class RustLibApi extends BaseApi {
     required bool embeddedFirst,
   });
 
-  Future<RawLyrics> crateApiLyricsLyricsReadRaw({required String path});
+  Future<RawLyrics> crateApiLyricsLyricsReadRaw({
+    required String path,
+    String? target,
+  });
 
   Future<String> crateApiLyricsLyricsSaveRaw({
     required String path,
@@ -1535,12 +1538,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<RawLyrics> crateApiLyricsLyricsReadRaw({required String path}) {
+  Future<RawLyrics> crateApiLyricsLyricsReadRaw({
+    required String path,
+    String? target,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(path, serializer);
+          sse_encode_opt_String(target, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1553,14 +1560,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiLyricsLyricsReadRawConstMeta,
-        argValues: [path],
+        argValues: [path, target],
         apiImpl: this,
       ),
     );
   }
 
   TaskConstMeta get kCrateApiLyricsLyricsReadRawConstMeta =>
-      const TaskConstMeta(debugName: "lyrics_read_raw", argNames: ["path"]);
+      const TaskConstMeta(
+        debugName: "lyrics_read_raw",
+        argNames: ["path", "target"],
+      );
 
   @override
   Future<String> crateApiLyricsLyricsSaveRaw({

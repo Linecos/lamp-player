@@ -479,12 +479,18 @@ pub fn raw_text(audio: &Path) -> Option<(String, &'static str)> {
     }
 }
 
-/// 把歌词写成同名 `.lrc`（UTF-8，无 BOM），返回写入的路径。
-///
-/// 统一写旁载而不是改写音频内嵌标签：改内嵌要重写整个音频文件（几 MB 起步、
-/// 有损坏风险），而 `.lrc` 是可读文本、出问题随时能删。原本只有内嵌歌词的
-/// 曲目在第一次编辑后也会有 `.lrc`——默认「旁载优先」时 [`load`] 读到的就是
-/// 这份新写的旁载。
+pub fn raw_text_from(audio: &Path, target: &str) -> Option<(String, &'static str)> {
+    if target == "embedded" {
+        return match read_embedded(audio) {
+            Ok(Some(text)) if !text.trim().is_empty() => Some((text, "embedded")),
+            _ => None,
+        };
+    }
+    read_sidecar(audio)
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| (text, "sidecar"))
+}
+
 pub fn write_sidecar(audio: &Path, text: &str) -> Result<PathBuf> {
     let path = audio.with_extension("lrc");
     std::fs::write(&path, text)
@@ -492,13 +498,6 @@ pub fn write_sidecar(audio: &Path, text: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// 把歌词写进音频文件自己的标签（而不是同名 `.lrc`）。
-///
-/// 返回写入后音频文件的路径，方便调用方提示「已写入文件」。
-///
-/// ID3v2 没有「无时间轴歌词」以外的通用歌词帧，lofty 对 `Lyrics` 的支持也
-/// 分格式：先按 `Lyrics` 写，写不进去再退回 `UnsyncLyrics`（ID3v2 的 USLT）。
-/// 两条都不成就报错——静默当作成功，用户下次打开只会看到歌词「没了」。
 pub fn write_embedded(audio: &Path, text: &str) -> Result<PathBuf> {
     let mut tagged = lofty::read_from_path(audio)
         .map_err(|error| anyhow::anyhow!("解析元数据失败（{}）: {error}", audio.display()))?;

@@ -66,6 +66,7 @@ Future<void> _open(
   Future<void> Function(MetadataDraft draft)? onSave,
   VoidCallback? onClose,
   Track? track,
+  Future<({String text, String source})> Function(String target)? onReadLyrics,
   Future<int?> Function()? onProbeChannels,
   VoidCallback? onRevealInExplorer,
   VoidCallback? onCopyPath,
@@ -95,6 +96,7 @@ Future<void> _open(
               lyricsSource: source,
               onShiftLyrics:
                   onShiftLyrics ?? (String text, int deltaMs) async => text,
+              onReadLyrics: onReadLyrics,
               onPickCover: onPickCover ?? () async => null,
               onSave: onSave ?? (MetadataDraft draft) async {},
               onClose: onClose ?? () {},
@@ -360,6 +362,52 @@ void main() {
 
     expect(draft?.embedLyrics, isTrue);
     expect(find.textContaining('写进音频文件'), findsNothing);
+  });
+
+  testWidgets('切到「.lrc 文件」时按目标重读，内容跟着换', (WidgetTester tester) async {
+    final List<String> asked = <String>[];
+    await _open(
+      tester,
+      lyrics: '[00:10.00]内嵌那一份\n',
+      source: 'embedded',
+      onReadLyrics: (String target) async {
+        asked.add(target);
+        return (
+          text: target == 'sidecar' ? '' : '[00:10.00]内嵌那一份\n',
+          source: target == 'sidecar' ? 'none' : 'embedded',
+        );
+      },
+    );
+
+    expect(find.textContaining('来自文件内嵌'), findsOneWidget);
+
+    await tester.tap(find.text('.lrc 文件'));
+    await tester.pumpAndSettle();
+
+    expect(asked, <String>['sidecar'], reason: '按写入目标读那一侧');
+    expect(find.textContaining('暂无歌词'), findsOneWidget, reason: '没有 .lrc 就是空的');
+  });
+
+  testWidgets('切到 .lrc 后打开编辑窗，来源标签跟着变', (WidgetTester tester) async {
+    await _open(
+      tester,
+      lyrics: '[00:10.00]内嵌那一份\n',
+      source: 'embedded',
+      onReadLyrics: (String target) async => (
+        text: target == 'sidecar' ? '' : '[00:10.00]内嵌那一份\n',
+        source: target == 'sidecar' ? 'none' : 'embedded',
+      ),
+    );
+
+    await tester.tap(find.text('.lrc 文件'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(OutlinedButton, '编辑歌词…'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(LyricsEditorDialog), findsOneWidget);
+    expect(find.text('暂无歌词'), findsOneWidget, reason: '切到 .lrc 且没有这个文件');
+    expect(find.text('来自文件内嵌'), findsNothing, reason: '不能还挂着进来时那份来源');
   });
 
   testWidgets('点「编辑歌词…」打开子窗，回来保存的是改过的歌词', (WidgetTester tester) async {
