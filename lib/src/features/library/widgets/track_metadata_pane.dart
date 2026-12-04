@@ -36,6 +36,8 @@ class TrackMetadataPane extends StatefulWidget {
     required this.lyricsText,
     required this.lyricsSource,
     required this.onShiftLyrics,
+    this.onPreviewLyric,
+    this.onStopPreviewLyric,
     required this.onPickCover,
     required this.onSave,
     required this.onClose,
@@ -72,6 +74,12 @@ class TrackMetadataPane extends StatefulWidget {
 
   /// 整体平移时间戳：透传给歌词子窗（负数提前、正数延后）
   final Future<String> Function(String text, int deltaMs) onShiftLyrics;
+
+  /// 歌词子窗里的试听：把当前这首歌定位到 [positionMs] 放起来
+  final Future<void> Function(int positionMs)? onPreviewLyric;
+
+  /// 停止试听（暂停）
+  final VoidCallback? onStopPreviewLyric;
 
   /// 选一张本地图片当封面，返回它的路径；用户取消返回 null。
   ///
@@ -232,6 +240,8 @@ class TrackMetadataPaneState extends State<TrackMetadataPane> {
         lyricsSource: widget.lyricsSource,
         embedTarget: _embedLyrics,
         onShiftLyrics: widget.onShiftLyrics,
+        onPreview: widget.onPreviewLyric,
+        onStopPreview: widget.onStopPreviewLyric,
       ),
     );
     if (!mounted || edited == null) {

@@ -3389,6 +3389,8 @@ class _LibraryPageState extends State<LibraryPage>
       lyricsSource: _metadataSource,
       onShiftLyrics: (String text, int deltaMs) =>
           lyrics_api.lyricsShiftRaw(text: text, deltaMs: deltaMs),
+      onPreviewLyric: (int positionMs) => _previewLyric(track, positionMs),
+      onStopPreviewLyric: () => unawaited(_playback.pause()),
       onPickCover: _pickMetadataCover,
       onSave: (MetadataDraft draft) => _saveMetadata(track, draft),
       onClose: _closeMetadataEditor,
@@ -3397,6 +3399,29 @@ class _LibraryPageState extends State<LibraryPage>
       onRevealInExplorer: () => unawaited(_revealInExplorer(track)),
       onCopyPath: () => unawaited(_copyPath(track)),
     );
+  }
+
+  /// 歌词编辑窗里的试听：把这首歌定位到 [positionMs] 放起来。
+  ///
+  /// 正在放的就是这首时只定位，不重置队列；否则用当前队列播到这一首，
+  /// 队列里没有它就退化成单曲——试听不该把整张专辑的队列清掉。
+  Future<void> _previewLyric(Track track, int positionMs) async {
+    if (!_playback.isAvailable) {
+      _showEngineNotice();
+      return;
+    }
+    final Track? current = _queue.current;
+    if (current == null || current.path != track.path) {
+      await _playFrom(_queue.tracks, track);
+    }
+    await _serial(() async {
+      await _playback.seek(positionMs / 1000);
+      if (!_isPlaying) {
+        await _playback.resume();
+        _updatePlayer(() => _isPlaying = true);
+        _publishProgress();
+      }
+    });
   }
 
   /// 分区内容。隐藏的分区外面套一层固定宽度。

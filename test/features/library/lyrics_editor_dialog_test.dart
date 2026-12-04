@@ -21,6 +21,8 @@ Future<void> _open(
   String source = 'sidecar',
   bool embedTarget = false,
   Future<String> Function(String text, int deltaMs)? onShiftLyrics,
+  Future<void> Function(int positionMs)? onPreview,
+  VoidCallback? onStopPreview,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -36,6 +38,8 @@ Future<void> _open(
                   embedTarget: embedTarget,
                   onShiftLyrics:
                       onShiftLyrics ?? (String text, int deltaMs) async => text,
+                  onPreview: onPreview,
+                  onStopPreview: onStopPreview,
                 ),
               );
               _closed = true;
@@ -118,7 +122,7 @@ void main() {
       find.byKey(const ValueKey<String>('lyrics-offset')),
       '-1.2',
     );
-    await tester.tap(find.widgetWithText(OutlinedButton, '应用到时间轴'));
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-apply')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -156,7 +160,7 @@ void main() {
       find.byKey(const ValueKey<String>('lyrics-offset')),
       '250',
     );
-    await tester.tap(find.widgetWithText(OutlinedButton, '应用到时间轴'));
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-apply')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -177,7 +181,7 @@ void main() {
       },
     );
 
-    await tester.tap(find.widgetWithText(OutlinedButton, '应用到时间轴'));
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-apply')));
     await tester.pump();
 
     expect(calls, 0);
@@ -202,7 +206,7 @@ void main() {
       find.byKey(const ValueKey<String>('lyrics-offset')),
       '-1',
     );
-    await tester.tap(find.widgetWithText(OutlinedButton, '应用到时间轴'));
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-apply')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -268,7 +272,7 @@ void main() {
     );
     await tester.pump();
 
-    final TextButton undo = tester.widget<TextButton>(
+    final IconButton undo = tester.widget<IconButton>(
       find.byKey(const ValueKey<String>('lyrics-undo')),
     );
     expect(undo.onPressed, isNull, reason: '撤销会把刚改的盖掉');
@@ -368,6 +372,53 @@ void main() {
 
     expect(_closed, isTrue);
     expect(_result, isNull);
+  });
+
+  testWidgets('试听用光标所在那一句的时间戳，再点停止', (WidgetTester tester) async {
+    _bigWindow(tester);
+    int? asked;
+    int stops = 0;
+    await _open(
+      tester,
+      lyrics: '[00:10.00]第一行\n[00:20.00]第二行\n',
+      onPreview: (int positionMs) async => asked = positionMs,
+      onStopPreview: () => stops += 1,
+    );
+
+    // 光标放到第二行
+    tester
+        .widget<TextField>(find.byKey(const ValueKey<String>('lyrics-editor')))
+        .controller!
+        .selection = const TextSelection.collapsed(
+      offset: 20,
+    );
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-preview')));
+    await tester.pump();
+    expect(asked, 20000);
+    expect(find.byIcon(Icons.pause), findsOneWidget, reason: '试听中显示暂停');
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-preview')));
+    await tester.pump();
+    expect(stops, 1);
+    expect(find.byIcon(Icons.play_arrow), findsOneWidget, reason: '停下来后回到播放图标');
+  });
+
+  testWidgets('没有试听回调时不显示试听按钮', (WidgetTester tester) async {
+    _bigWindow(tester);
+    await _open(tester);
+    expect(find.byKey(const ValueKey<String>('lyrics-preview')), findsNothing);
+  });
+
+  test('光标所在行的时间戳换算成毫秒', () {
+    const String text = '[00:10.50]第一行\n[00:20.00]第二行\n';
+    expect(cursorLineStartMs(text, 0), 10500, reason: '两位小数是百分秒');
+    expect(cursorLineStartMs(text, 5), 10500, reason: '行中间仍算这一行');
+    expect(cursorLineStartMs(text, 20), 20000);
+    // 光标停在纯文本行：往上找最近的标签
+    expect(cursorLineStartMs('纯文本\n[00:30.00]带标签\n', 2), 30000);
+    expect(cursorLineStartMs('纯文本\n', 0), 0, reason: '一个标签都没有');
   });
 
   test('折叠逐字只动多标签行，单标签行原样保留', () {

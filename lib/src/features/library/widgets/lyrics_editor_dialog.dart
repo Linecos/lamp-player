@@ -88,6 +88,54 @@ int firstInvalidTimestampLine(String text) {
   return 0;
 }
 
+/// 时间标签换算成毫秒：`[mm:ss.xx]` 的两位小数是百分秒（Rust 侧同一套规则：
+/// 一位 ×100、两位 ×10、三位原样）。
+int _tagMs(RegExpMatch tag) {
+  final int minutes = int.parse(tag.group(1)!);
+  final int seconds = int.parse(tag.group(2)!);
+  // 补到三位再取前三位：`.5` → 500、`.50` → 500、`.345` → 345
+  final String digits = (tag.group(3) ?? '').padRight(3, '0');
+  final int millis = int.parse(digits.substring(0, 3));
+  return (minutes * 60 + seconds) * 1000 + millis;
+}
+
+/// 光标所在那一句的起始时刻（毫秒）。
+///
+/// 试听要从「正在改的这一句」开始放：光标前最近的带标签行就是它；前面一行
+/// 标签都没有（比如光标停在纯文本行）就往后找第一行，再没有就是 0。
+@visibleForTesting
+int cursorLineStartMs(String text, int offset) {
+  final int at = offset.clamp(0, text.length);
+  final List<String> lines = text.split('\n');
+
+  // 光标落在第几行：按累计长度数，不能截断前缀——光标常常停在一行中间，
+  // 截出来的半行标签不完整，就找不到这一句了
+  int index = lines.length - 1;
+  int lineStart = 0;
+  for (int i = 0; i < lines.length; i += 1) {
+    final int lineEnd = lineStart + lines[i].length;
+    if (at <= lineEnd) {
+      index = i;
+      break;
+    }
+    lineStart = lineEnd + 1;
+  }
+
+  for (int i = index; i >= 0; i -= 1) {
+    final RegExpMatch? tag = _timeTag.firstMatch(lines[i]);
+    if (tag != null) {
+      return _tagMs(tag);
+    }
+  }
+  for (int i = index + 1; i < lines.length; i += 1) {
+    final RegExpMatch? tag = _timeTag.firstMatch(lines[i]);
+    if (tag != null) {
+      return _tagMs(tag);
+    }
+  }
+  return 0;
+}
+
 /// 歌词编辑子窗：改文本 + 整体平移时间戳。
 ///
 /// 从「编辑音频信息」界面里点「编辑歌词…」进来。单独一个窗，是因为歌词
@@ -102,6 +150,8 @@ class LyricsEditorDialog extends StatefulWidget {
     required this.lyricsSource,
     required this.embedTarget,
     required this.onShiftLyrics,
+    this.onPreview,
+    this.onStopPreview,
   });
 
   /// 进来时的歌词原文（LRC / TTML 原样，可为空）
@@ -118,6 +168,14 @@ class LyricsEditorDialog extends StatefulWidget {
 
   /// 整体平移时间戳：返回平移后的新文本（负数提前、正数延后）
   final Future<String> Function(String text, int deltaMs) onShiftLyrics;
+
+  /// 试听：把这首歌定位到 [positionMs] 并放起来；为空时不显示试听按钮。
+  ///
+  /// 调偏移是「改完得听一下才知道对不对」的活，来回切播放页太慢。
+  final Future<void> Function(int positionMs)? onPreview;
+
+  /// 停止试听（暂停）
+  final VoidCallback? onStopPreview;
 
   @override
   State<LyricsEditorDialog> createState() => _LyricsEditorDialogState();
@@ -157,6 +215,11 @@ class _LyricsEditorDialogState extends State<LyricsEditorDialog> {
   String? _blockedText;
 
   bool _shifting = false;
+
+  /// 试听中：按钮切成「停止」。外部暂停不会同步回来，这里只表示「这次试听
+  /// 还没被叫停」——够用，且不必为它接一条播放状态流
+  bool _previewing = false;
+
   String? _error;
 
   @override
@@ -310,6 +373,35 @@ class _LyricsEditorDialogState extends State<LyricsEditorDialog> {
       _error = null;
       _replaceText(previous, selection: selection, scroll: scroll);
     });
+  }
+
+  /// 试听 / 停止试听
+  Future<void> _togglePreview() async {
+    final Future<void> Function(int)? preview = widget.onPreview;
+    if (preview == null) {
+      return;
+    }
+    if (_previewing) {
+      widget.onStopPreview?.call();
+      setState(() => _previewing = false);
+      return;
+    }
+    setState(() {
+      _previewing = true;
+      _error = null;
+    });
+    try {
+      await preview(
+        cursorLineStartMs(_lyrics.text, _lyrics.selection.baseOffset),
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _previewing = false;
+          _error = '试听失败：$error';
+        });
+      }
+    }
   }
 
   /// 关闭并把文本带回上一层（不写盘）
@@ -492,6 +584,8 @@ class _LyricsEditorDialogState extends State<LyricsEditorDialog> {
   /// 按钮不会被挤出去。
   Widget _buildControlRow(ThemeData theme, ColorScheme scheme) {
     return Row(
+      // 窄窗口左侧会折成两行，按钮对齐最下面那一行，不当中间那块被夹住的
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: <Widget>[
         Expanded(
           child: Wrap(
@@ -499,6 +593,14 @@ class _LyricsEditorDialogState extends State<LyricsEditorDialog> {
             runSpacing: Spacing.xs,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
+              if (widget.onPreview != null)
+                IconButton.filledTonal(
+                  key: const ValueKey<String>('lyrics-preview'),
+                  onPressed: _togglePreview,
+                  tooltip: _previewing ? '停止试听' : '试听光标所在这一句',
+                  icon: Icon(_previewing ? Icons.pause : Icons.play_arrow),
+                  visualDensity: VisualDensity.compact,
+                ),
               Text('整体偏移', style: theme.textTheme.labelLarge),
               Tooltip(
                 // 不写占位数字：`±1.2` 看着像默认值，容易让人以为要填 1.2
@@ -547,17 +649,20 @@ class _LyricsEditorDialogState extends State<LyricsEditorDialog> {
                 onSelectionChanged: (Set<_OffsetUnit> value) =>
                     setState(() => _unit = value.first),
               ),
-              OutlinedButton.icon(
+              IconButton.outlined(
+                key: const ValueKey<String>('lyrics-apply'),
                 onPressed: _shifting ? null : _applyOffset,
-                icon: const Icon(Icons.fast_rewind, size: 18),
-                label: Text(_shifting ? '平移中…' : '应用到时间轴'),
+                tooltip: '应用偏移',
+                icon: const Icon(Icons.fast_rewind),
+                visualDensity: VisualDensity.compact,
               ),
               // 平移和折叠都会盖掉原文，给一次反悔的机会
-              TextButton.icon(
+              IconButton(
                 key: const ValueKey<String>('lyrics-undo'),
                 onPressed: _undoText == null ? null : _undo,
-                icon: const Icon(Icons.undo, size: 16),
-                label: const Text('撤销'),
+                tooltip: '撤销上次折叠或平移',
+                icon: const Icon(Icons.undo),
+                visualDensity: VisualDensity.compact,
               ),
             ],
           ),
