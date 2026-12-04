@@ -4,12 +4,17 @@ import 'package:lamp_player/src/features/library/widgets/lyrics_editor_dialog.da
 
 const String _lrc = '[ti:夜航]\n[00:10.00]第一行\n[00:20.00]第二行\n';
 
+/// 逐字行 + 同时间的译文行：编辑时最常见的噪音源
+const String _wordLrc =
+    '[00:09.354]言[00:09.530]え[00:09.682]ば\n'
+    '[00:09.354]感觉越说越像个傻瓜似的\n';
+
 /// 子窗 `Navigator.pop` 带回来的值（取消为 null）
 String? _result;
 bool _closed = false;
 
 /// 打开子窗：走 `showDialog` 而不是直接塞进 `Scaffold`，
-/// 这样 pop 的返回值能真的被接住（测「取消」与「完成」都靠它）
+/// 这样 pop 的返回值能真的被接住（测「取消」与「确定」都靠它）
 Future<void> _open(
   WidgetTester tester, {
   String lyrics = _lrc,
@@ -61,6 +66,12 @@ String? _chipMessage(WidgetTester tester) {
       .message;
 }
 
+/// 编辑区里的正文
+String _editorText(WidgetTester tester) => tester
+    .widget<TextField>(find.byKey(const ValueKey<String>('lyrics-editor')))
+    .controller!
+    .text;
+
 void main() {
   setUp(() {
     _result = null;
@@ -85,18 +96,10 @@ void main() {
 
     expect(find.text('编辑歌词'), findsOneWidget);
     expect(find.text('来自 .lrc'), findsOneWidget);
-    expect(
-      tester
-          .widget<TextField>(
-            find.byKey(const ValueKey<String>('lyrics-editor')),
-          )
-          .controller!
-          .text,
-      _lrc,
-    );
+    expect(_editorText(tester), _lrc);
   });
 
-  testWidgets('整体提前 1 秒 200 毫秒：按 -1200ms 平移并替换文本', (WidgetTester tester) async {
+  testWidgets('填 -1.2 秒：按 -1200ms 平移并替换文本', (WidgetTester tester) async {
     _bigWindow(tester);
 
     int? delta;
@@ -110,30 +113,32 @@ void main() {
       },
     );
 
-    await tester.enterText(find.widgetWithText(TextField, '秒'), '1');
-    await tester.enterText(find.widgetWithText(TextField, '毫秒'), '200');
+    // 一个带符号的输入框：负号就是「提前」，不再有单独的方向按钮
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('lyrics-offset')),
+      '-1.2',
+    );
     await tester.tap(find.widgetWithText(OutlinedButton, '应用到时间轴'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(delta, -1200, reason: '默认「提前」= 时间戳减小');
+    expect(delta, -1200, reason: '默认单位是秒，-1.2 秒 = 提前 1200ms');
     expect(received, _lrc, reason: '要把当前编辑器里的全文交出去');
-    final TextField editor = tester.widget<TextField>(
-      find.byKey(const ValueKey<String>('lyrics-editor')),
-    );
-    expect(editor.controller!.text, contains('[00:08.80]'));
+    expect(_editorText(tester), contains('[00:08.80]'));
 
     // 平移成功后输入框清空，避免连点两次却以为是同一次
     expect(
       tester
-          .widget<TextField>(find.widgetWithText(TextField, '秒'))
+          .widget<TextField>(
+            find.byKey(const ValueKey<String>('lyrics-offset')),
+          )
           .controller!
           .text,
       '',
     );
   });
 
-  testWidgets('切到「延后」时增量是正数', (WidgetTester tester) async {
+  testWidgets('正数就是延后，单位切到毫秒时按毫秒算', (WidgetTester tester) async {
     _bigWindow(tester);
 
     int? delta;
@@ -145,9 +150,12 @@ void main() {
       },
     );
 
-    await tester.tap(find.text('延后'));
+    await tester.tap(find.text('毫秒'));
     await tester.pump();
-    await tester.enterText(find.widgetWithText(TextField, '毫秒'), '250');
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('lyrics-offset')),
+      '250',
+    );
     await tester.tap(find.widgetWithText(OutlinedButton, '应用到时间轴'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -173,10 +181,163 @@ void main() {
     await tester.pump();
 
     expect(calls, 0);
-    expect(find.textContaining('先填要快进'), findsOneWidget);
+    expect(find.textContaining('先填偏移量'), findsOneWidget);
   });
 
-  testWidgets('点完成把新文本带回去', (WidgetTester tester) async {
+  testWidgets('平移之后光标留在原处，不跳到文末', (WidgetTester tester) async {
+    _bigWindow(tester);
+
+    await _open(
+      tester,
+      onShiftLyrics: (String text, int deltaMs) async =>
+          text.replaceAll('[00:10.00]', '[00:09.00]'),
+    );
+
+    final TextEditingController controller = tester
+        .widget<TextField>(find.byKey(const ValueKey<String>('lyrics-editor')))
+        .controller!;
+    controller.selection = const TextSelection.collapsed(offset: 5);
+
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('lyrics-offset')),
+      '-1',
+    );
+    await tester.tap(find.widgetWithText(OutlinedButton, '应用到时间轴'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(controller.selection.baseOffset, 5, reason: '改完还得接着看刚才那一行');
+  });
+
+  testWidgets('折叠逐字：只留第一个标签，还能展开回去', (WidgetTester tester) async {
+    _bigWindow(tester);
+    await _open(tester, lyrics: _wordLrc);
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-fold-words')));
+    await tester.pump();
+
+    expect(_editorText(tester), '[00:09.354]言えば\n[00:09.354]感觉越说越像个傻瓜似的\n');
+    // 折完按钮就地变成「展开」：只折不能回，等于单向丢数据
+    expect(
+      find.byKey(const ValueKey<String>('lyrics-fold-words')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('lyrics-unfold-words')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-unfold-words')));
+    await tester.pump();
+    expect(_editorText(tester), _wordLrc);
+    // 展开后又可以折
+    expect(
+      find.byKey(const ValueKey<String>('lyrics-fold-words')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('折叠后手动改过内容，就不再给展开', (WidgetTester tester) async {
+    _bigWindow(tester);
+    await _open(tester, lyrics: _wordLrc);
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-fold-words')));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('lyrics-editor')),
+      '[00:09.354]改过了\n',
+    );
+    await tester.pump();
+
+    expect(
+      find.byKey(const ValueKey<String>('lyrics-unfold-words')),
+      findsNothing,
+      reason: '展开会把改动盖掉',
+    );
+  });
+
+  testWidgets('折叠后手动改过，撤销也不再可用（免得盖掉新改动）', (WidgetTester tester) async {
+    _bigWindow(tester);
+    await _open(tester, lyrics: _wordLrc);
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-fold-words')));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('lyrics-editor')),
+      '[00:09.354]自己改的\n',
+    );
+    await tester.pump();
+
+    final TextButton undo = tester.widget<TextButton>(
+      find.byKey(const ValueKey<String>('lyrics-undo')),
+    );
+    expect(undo.onPressed, isNull, reason: '撤销会把刚改的盖掉');
+  });
+
+  testWidgets('撤销把折叠前的文本放回来', (WidgetTester tester) async {
+    _bigWindow(tester);
+    await _open(tester, lyrics: _wordLrc);
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-fold-words')));
+    await tester.pump();
+    expect(_editorText(tester), isNot(_wordLrc));
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-undo')));
+    await tester.pump();
+    expect(_editorText(tester), _wordLrc);
+  });
+
+  testWidgets('折叠/展开时编辑区不会上下跳', (WidgetTester tester) async {
+    _bigWindow(tester);
+    await _open(tester, lyrics: _wordLrc);
+
+    double editorTop() =>
+        tester.getRect(find.byKey(const ValueKey<String>('lyrics-editor'))).top;
+    final double before = editorTop();
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-fold-words')));
+    await tester.pump();
+    expect(editorTop(), closeTo(before, 0.5), reason: '按钮出现不该把编辑区顶上去');
+
+    await tester.tap(find.byKey(const ValueKey<String>('lyrics-unfold-words')));
+    await tester.pump();
+    expect(editorTop(), closeTo(before, 0.5));
+  });
+
+  testWidgets('没有逐字行时两个按钮都不出现', (WidgetTester tester) async {
+    _bigWindow(tester);
+    await _open(tester);
+    expect(
+      find.byKey(const ValueKey<String>('lyrics-fold-words')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('lyrics-unfold-words')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('时间戳格式不对先拦一次，再点确定放行', (WidgetTester tester) async {
+    _bigWindow(tester);
+    await _open(tester);
+
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('lyrics-editor')),
+      '[00:123]坏行\n',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
+    await tester.pump();
+
+    expect(_closed, isFalse, reason: '第一次只提示，不关窗');
+    expect(find.textContaining('时间戳格式不对'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(_result, '[00:123]坏行\n', reason: '确认无误就放行');
+  });
+
+  testWidgets('点确定把新文本带回去', (WidgetTester tester) async {
     _bigWindow(tester);
     await _open(tester);
 
@@ -184,7 +345,7 @@ void main() {
       find.byKey(const ValueKey<String>('lyrics-editor')),
       '[00:10.00]改过的\n',
     );
-    await tester.tap(find.widgetWithText(FilledButton, '完成'));
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -207,5 +368,32 @@ void main() {
 
     expect(_closed, isTrue);
     expect(_result, isNull);
+  });
+
+  test('折叠逐字只动多标签行，单标签行原样保留', () {
+    const String text =
+        '[00:01.000]整行一句\n'
+        '[00:02.000]逐[00:02.300]字[00:02.600]行\n'
+        '[ti:标题]\n';
+    expect(
+      foldWordTimestamps(text),
+      '[00:01.000]整行一句\n'
+      '[00:02.000]逐字行\n'
+      '[ti:标题]\n',
+    );
+  });
+
+  test('行尾只有时间的空标签不算逐字行', () {
+    // 普通 LRC 也会在一行里出现两个标签（末尾补结束时刻），那不是逐字
+    const String plain = '[00:10.00]第一行[00:12.00]\n';
+    expect(hasWordTimestamps(plain), isFalse);
+    expect(foldWordTimestamps(plain), plain);
+    expect(hasWordTimestamps('[00:10.00]逐[00:10.30]字\n'), isTrue);
+  });
+
+  test('格式校验只挑像时间戳又不像的行', () {
+    expect(firstInvalidTimestampLine('[00:10.00]好行\n'), 0);
+    expect(firstInvalidTimestampLine('[ti:标题]\n[ar:某人]\n'), 0);
+    expect(firstInvalidTimestampLine('[00:10.00]好行\n[00:123]坏行\n'), 2);
   });
 }

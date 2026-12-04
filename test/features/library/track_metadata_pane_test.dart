@@ -376,7 +376,7 @@ void main() {
       find.byKey(const ValueKey<String>('lyrics-editor')),
       edited,
     );
-    await tester.tap(find.widgetWithText(FilledButton, '完成'));
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
