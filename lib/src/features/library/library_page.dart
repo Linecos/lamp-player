@@ -52,6 +52,7 @@ import '../player/lyric_source.dart';
 import '../player/now_playing_page.dart';
 import '../player/now_playing_route.dart';
 import '../player/desktop_lyric_cue.dart';
+import '../player/poster_wall_page.dart';
 import '../player/queue_dialog.dart';
 import '../player/shortcuts.dart';
 import '../player/sleep_timer.dart';
@@ -807,6 +808,7 @@ class _LibraryPageState extends State<LibraryPage>
   /// 播放条、快捷键、托盘都能打开它，手快连点会叠出多页全屏播放页，
   /// 每页一份流光 + 歌词 + 大封面，内存成倍跳。
   bool _nowPlayingOpen = false;
+  bool _posterWallOpen = false;
 
   /// 是否按标签里的 ReplayGain 统一响度
   bool _replayGain = false;

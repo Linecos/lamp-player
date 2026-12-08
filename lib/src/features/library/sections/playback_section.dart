@@ -558,6 +558,53 @@ extension _PlaybackSection on _LibraryPageState {
         });
   }
 
+  /// 打开队列海报墙。和播放页一样同一时刻只允许一页。
+  Future<void> _openPosterWall() {
+    if (_posterWallOpen || _queue.isEmpty) {
+      return Future<void>.value();
+    }
+    _posterWallOpen = true;
+    return Navigator.of(context)
+        .push(
+          PosterWallPageRoute(
+            builder: (BuildContext context) => PosterWallPage(
+              queue: _queue,
+              data: _nowPlaying,
+              onTogglePlay: _togglePlayback,
+              onPrevious: _previous,
+              onNext: () => _next(),
+              onSeek: (double seconds) => unawaited(_onSeekEnd(seconds)),
+              onPlayIndex: _playQueueIndex,
+              onOpenNowPlaying: () => unawaited(_openNowPlaying()),
+              lyricAt: (int positionMs) {
+                final lyrics_api.TrackLyrics? lyrics = _lyrics;
+                return lyrics == null
+                    ? null
+                    : desktopLineAt(lyrics, positionMs);
+              },
+              windowControls: _windowControls,
+            ),
+          ),
+        )
+        .whenComplete(() {
+          _posterWallOpen = false;
+        });
+  }
+
+  void _playQueueIndex(int index) {
+    unawaited(
+      _serial(() async {
+        if (index < 0 || index >= _queue.length) {
+          return;
+        }
+        if (_queue.index != index) {
+          _queue.jumpTo(index);
+        }
+        await _startCurrent();
+      }),
+    );
+  }
+
   /// 播放岛点歌手：切到「艺术家」分区并进该艺术家的详情。
   ///
   /// 播放岛就压在曲库页上，没有要退的路由，所以不 pop。
@@ -886,6 +933,7 @@ extension _PlaybackSection on _LibraryPageState {
       context,
       queue: _queue,
       onChanged: _onQueueChanged,
+      onOpenPosterWall: () => unawaited(_openPosterWall()),
     );
   }
 

@@ -20,19 +20,28 @@ Future<void> showPlaybackQueueDialog(
   BuildContext context, {
   required PlaybackQueue queue,
   required Future<void> Function() onChanged,
+  VoidCallback? onOpenPosterWall,
 }) {
   return showDialog<void>(
     context: context,
-    builder: (BuildContext context) =>
-        _PlaybackQueueDialog(queue: queue, onChanged: onChanged),
+    builder: (BuildContext context) => _PlaybackQueueDialog(
+      queue: queue,
+      onChanged: onChanged,
+      onOpenPosterWall: onOpenPosterWall,
+    ),
   );
 }
 
 class _PlaybackQueueDialog extends StatefulWidget {
-  const _PlaybackQueueDialog({required this.queue, required this.onChanged});
+  const _PlaybackQueueDialog({
+    required this.queue,
+    required this.onChanged,
+    this.onOpenPosterWall,
+  });
 
   final PlaybackQueue queue;
   final Future<void> Function() onChanged;
+  final VoidCallback? onOpenPosterWall;
 
   @override
   State<_PlaybackQueueDialog> createState() => _PlaybackQueueDialogState();
@@ -170,6 +179,18 @@ class _PlaybackQueueDialogState extends State<_PlaybackQueueDialog> {
           const Icon(Icons.queue_music, size: 22),
           const SizedBox(width: Spacing.sm),
           const Expanded(child: Text('播放队列')),
+          if (widget.onOpenPosterWall != null)
+            IconButton(
+              key: const ValueKey<String>('queue-open-poster-wall'),
+              tooltip: '海报墙',
+              onPressed: tracks.isEmpty
+                  ? null
+                  : () {
+                      Navigator.of(context).pop();
+                      widget.onOpenPosterWall!();
+                    },
+              icon: const Icon(Icons.grid_view_rounded, size: 20),
+            ),
           IconButton(
             tooltip: '清空队列',
             onPressed: tracks.isEmpty ? null : () => unawaited(_clear()),

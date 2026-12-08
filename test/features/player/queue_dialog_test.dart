@@ -54,6 +54,7 @@ Future<void> _openQueue(
   WidgetTester tester, {
   required int current,
   int count = 8,
+  VoidCallback? onOpenPosterWall,
 }) async {
   tester.view.physicalSize = const Size(900, 800);
   tester.view.devicePixelRatio = 1;
@@ -81,6 +82,7 @@ Future<void> _openQueue(
                 context,
                 queue: queue,
                 onChanged: () async {},
+                onOpenPosterWall: onOpenPosterWall,
               ),
               child: const Text('打开'),
             ),
@@ -250,5 +252,24 @@ void main() {
     expect(find.byTooltip('关闭随机播放'), findsNothing);
     expect(find.byTooltip('循环播放：关'), findsNothing);
     expect(find.byType(AlertDialog), findsOneWidget);
+  });
+
+  testWidgets('队列面板标题栏提供海报墙入口，点完先关弹窗', (WidgetTester tester) async {
+    int opened = 0;
+    await _openQueue(tester, current: 0, onOpenPosterWall: () => opened += 1);
+
+    final Finder button = find.byKey(
+      const ValueKey<String>('queue-open-poster-wall'),
+    );
+    expect(button, findsOneWidget);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+
+    expect(opened, 1);
+    expect(
+      find.byKey(const ValueKey<String>('queue-dialog')),
+      findsNothing,
+      reason: '海报墙是全屏页面，弹窗要先收起来',
+    );
   });
 }
