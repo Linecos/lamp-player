@@ -28,3 +28,9 @@ void trackPointerNearTop(Offset localPosition) {
 /// 要把按钮连同页面一起滑进来，就自己画一份，这个开关让全局那层淡出，免得两
 /// 套按钮同时挂在右上角。
 final ValueNotifier<bool> pageOwnsWindowControls = ValueNotifier<bool>(false);
+
+/// 海报墙自己画了一份窗口按钮（静止时会跟着一起淡出）。
+///
+/// 和 [pageOwnsWindowControls] 分开：那个由播放页在转场里来回切，墙只在自己
+/// 开着的时候置位——播放页盖到墙上再退回来，两边的开关不会互相踩掉。
+final ValueNotifier<bool> wallOwnsWindowControls = ValueNotifier<bool>(false);

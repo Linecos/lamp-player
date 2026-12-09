@@ -9,6 +9,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../app/immersive_chrome.dart';
 import '../../app/window_controls.dart';
 import '../../app/title_bar.dart';
 import '../../common/formatters/duration.dart';
@@ -145,11 +146,31 @@ class _PosterWallPageState extends State<PosterWallPage>
   bool _showIndex = true;
   bool _follow = true;
 
+  /// 静止一会儿之后把四角控件（左上标题、右上窗口键、右下两颗、大卡上的标签）
+  /// 淡出去，鼠标一动再回来。只有指针活动会刷新倒计时：换歌、进度、歌词这些
+  /// 自己动的画面不算「操作」。
+  bool _autoHideChrome = true;
+
+  /// 角上控件当前是否露着
+  bool _chromeVisible = true;
+
+  Timer? _chromeTimer;
+
+  /// 这一轮倒计时里指针动过没有；到点时动过就再等一轮，没动才淡出
+  bool _chromePoked = false;
+
   static const String _tintKey = 'poster_wall_tint';
   static const String _lightsOutKey = 'poster_wall_lights_out';
   static const String _showIndexKey = 'poster_wall_show_index';
   static const String _followKey = 'poster_wall_follow';
   static const String _zoomKey = 'poster_wall_zoom';
+  static const String _autoHideChromeKey = 'poster_wall_auto_hide_chrome';
+
+  /// 静止多久开始淡出
+  static const Duration _chromeIdleDelay = Duration(seconds: 5);
+
+  /// 淡出 / 淡入时长
+  static const Duration _chromeFade = Duration(milliseconds: 220);
 
   @override
   void initState() {
@@ -179,6 +200,66 @@ class _PosterWallPageState extends State<PosterWallPage>
             setState(() => _outgoing = null);
           }
         });
+    _restartChromeTimer();
+    // 自己画了一份窗口按钮：让全局那层让位，否则墙静止时它自己那两份还叠着
+    if (widget.windowControls != null) {
+      wallOwnsWindowControls.value = true;
+    }
+  }
+
+  /// 指针动了一下：露出控件，并把倒计时推回原点。
+  ///
+  /// 每帧都有一串 hover 事件，所以计时器只在没有的时候起一个，靠
+  /// [_chromePoked] 记「这一轮动没动过」—— 不按事件数造 Timer。
+  void _pokeChrome() {
+    _chromePoked = true;
+    if (!_autoHideChrome) {
+      if (!_chromeVisible) {
+        setState(() => _chromeVisible = true);
+      }
+      return;
+    }
+    if (!_chromeVisible) {
+      setState(() => _chromeVisible = true);
+    }
+    _chromeTimer ??= Timer(_chromeIdleDelay, _onChromeTimer);
+  }
+
+  void _onChromeTimer() {
+    _chromeTimer = null;
+    if (!mounted || !_autoHideChrome) {
+      return;
+    }
+    if (_chromePoked) {
+      // 中途有过操作：再来一轮，从这次活动重新算五秒
+      _chromePoked = false;
+      _chromeTimer = Timer(_chromeIdleDelay, _onChromeTimer);
+      return;
+    }
+    if (_chromeVisible) {
+      setState(() => _chromeVisible = false);
+    }
+  }
+
+  void _restartChromeTimer() {
+    _chromeTimer?.cancel();
+    _chromeTimer = null;
+    _chromePoked = false;
+    if (_autoHideChrome) {
+      _chromeTimer = Timer(_chromeIdleDelay, _onChromeTimer);
+    }
+  }
+
+  /// 设置里开关这个功能：关掉立刻露出来，开着重新计时。
+  void _setAutoHideChrome(bool value) {
+    _autoHideChrome = value;
+    if (!value) {
+      _chromeVisible = true;
+      _chromeTimer?.cancel();
+      _chromeTimer = null;
+    } else {
+      _restartChromeTimer();
+    }
   }
 
   @override
@@ -194,6 +275,10 @@ class _PosterWallPageState extends State<PosterWallPage>
   void dispose() {
     _openMemTimer?.cancel();
     _precacheTimer?.cancel();
+    _chromeTimer?.cancel();
+    if (widget.windowControls != null) {
+      wallOwnsWindowControls.value = false;
+    }
     printMemory('海报墙 关闭');
     for (final ImageProvider<Object> provider in _coverProviders) {
       unawaited(provider.evict());
@@ -743,6 +828,8 @@ class _PosterWallPageState extends State<PosterWallPage>
       final bool lightsOut = prefs.getBool(_lightsOutKey) ?? _lightsOut;
       final bool showIndex = prefs.getBool(_showIndexKey) ?? _showIndex;
       final bool follow = prefs.getBool(_followKey) ?? _follow;
+      final bool autoHideChrome =
+          prefs.getBool(_autoHideChromeKey) ?? _autoHideChrome;
       final double zoom = PosterWallMetrics.snapZoom(
         prefs.getDouble(_zoomKey) ?? _zoom,
       );
@@ -751,7 +838,9 @@ class _PosterWallPageState extends State<PosterWallPage>
         _lightsOut = lightsOut;
         _showIndex = showIndex;
         _follow = follow;
+        _autoHideChrome = autoHideChrome;
       });
+      _restartChromeTimer();
       if (zoom != _zoom) {
         final PosterWallViewport? viewport = _viewport;
         if (viewport != null) {
@@ -772,6 +861,7 @@ class _PosterWallPageState extends State<PosterWallPage>
       await prefs.setBool(_lightsOutKey, _lightsOut);
       await prefs.setBool(_showIndexKey, _showIndex);
       await prefs.setBool(_followKey, _follow);
+      await prefs.setBool(_autoHideChromeKey, _autoHideChrome);
       await prefs.setDouble(_zoomKey, _zoom);
     } catch (_) {
       // 写不进就只影响下次打开
@@ -937,6 +1027,14 @@ class _PosterWallPageState extends State<PosterWallPage>
                       value: _follow,
                       onChanged: (bool value) => change(() => _follow = value),
                     ),
+                    toggle(
+                      title: '静止后隐藏控件',
+                      subtitle: '5 秒没有操作，四角的按钮和标签淡出',
+                      value: _autoHideChrome,
+                      onChanged: (bool value) => change(
+                        () => _setAutoHideChrome(value),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -1011,9 +1109,17 @@ class _PosterWallPageState extends State<PosterWallPage>
                   ? '$total 首 · 正在播放第 ${current + 1} 首'
                   : '$total 首';
 
-              return Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
+              return Listener(
+                // 只用来「知道有人动过鼠标」：translucent 不拦事件，下面的拖动、
+                // 点击照旧落到墙上
+                behavior: HitTestBehavior.translucent,
+                onPointerHover: (PointerHoverEvent _) => _pokeChrome(),
+                onPointerDown: (PointerDownEvent _) => _pokeChrome(),
+                onPointerMove: (PointerMoveEvent _) => _pokeChrome(),
+                onPointerSignal: (PointerSignalEvent _) => _pokeChrome(),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
                   Listener(
                     key: const ValueKey<String>('poster-wall-gesture'),
                     onPointerSignal: _onPointerSignal,
@@ -1184,6 +1290,7 @@ class _PosterWallPageState extends State<PosterWallPage>
                                 onPlayIndex: widget.onPlayIndex,
                                 onOpenNowPlaying: widget.onOpenNowPlaying,
                                 onCover: _trackCover,
+                                showBadge: _chromeVisible,
                               ),
                             ),
                         ],
@@ -1193,32 +1300,36 @@ class _PosterWallPageState extends State<PosterWallPage>
                   _WallHeader(
                     subtitle: subtitle,
                     onClose: () => Navigator.of(context).maybePop(),
+                    visible: _chromeVisible,
                   ),
                   Positioned(
                     right: Spacing.lg,
                     bottom: Spacing.lg,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        IconButton.filledTonal(
-                          key: const ValueKey<String>('poster-wall-locate'),
-                          tooltip: '定位正在播放',
-                          onPressed: current >= 0 ? _locateCurrent : null,
-                          icon: const Icon(Icons.my_location),
-                        ),
-                        const SizedBox(width: Spacing.sm),
-                        IconButton.filled(
-                          key: const ValueKey<String>('poster-wall-settings'),
-                          tooltip: '海报墙设置',
-                          style: IconButton.styleFrom(
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(Radii.md),
-                            ),
+                    child: _WallChromeFade(
+                      visible: _chromeVisible,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          IconButton.filledTonal(
+                            key: const ValueKey<String>('poster-wall-locate'),
+                            tooltip: '定位正在播放',
+                            onPressed: current >= 0 ? _locateCurrent : null,
+                            icon: const Icon(Icons.my_location),
                           ),
-                          onPressed: _openSettings,
-                          icon: const Icon(Icons.tune),
-                        ),
-                      ],
+                          const SizedBox(width: Spacing.sm),
+                          IconButton.filled(
+                            key: const ValueKey<String>('poster-wall-settings'),
+                            tooltip: '海报墙设置',
+                            style: IconButton.styleFrom(
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(Radii.md),
+                              ),
+                            ),
+                            onPressed: _openSettings,
+                            icon: const Icon(Icons.tune),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   Positioned(
@@ -1240,13 +1351,17 @@ class _PosterWallPageState extends State<PosterWallPage>
                     Positioned(
                       top: 0,
                       right: 0,
-                      child: WindowButtons(
-                        controls: widget.windowControls!,
-                        foreground: Colors.white,
-                        castShadow: true,
+                      child: _WallChromeFade(
+                        visible: _chromeVisible,
+                        child: WindowButtons(
+                          controls: widget.windowControls!,
+                          foreground: Colors.white,
+                          castShadow: true,
+                        ),
                       ),
                     ),
-                ],
+                  ],
+                ),
               );
             },
           ),
@@ -1274,11 +1389,42 @@ class _PosterWallPageState extends State<PosterWallPage>
   }
 }
 
+/// 角上那几簇控件共用的一层：淡出时同时让出点击。
+///
+/// 不重建、不挪位置：`AnimatedOpacity` 在 0 时不画，`IgnorePointer` 让隐藏后
+/// 的那块区域重新落回墙（右键菜单、拖墙都还能用）。
+class _WallChromeFade extends StatelessWidget {
+  const _WallChromeFade({required this.visible, required this.child});
+
+  final bool visible;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      ignoring: !visible,
+      child: AnimatedOpacity(
+        opacity: visible ? 1 : 0,
+        duration: _PosterWallPageState._chromeFade,
+        curve: Curves.easeOut,
+        child: child,
+      ),
+    );
+  }
+}
+
 class _WallHeader extends StatelessWidget {
-  const _WallHeader({required this.subtitle, required this.onClose});
+  const _WallHeader({
+    required this.subtitle,
+    required this.onClose,
+    this.visible = true,
+  });
 
   final String subtitle;
   final VoidCallback onClose;
+
+  /// 静止一会儿后连同标题一起淡出
+  final bool visible;
 
   @override
   Widget build(BuildContext context) {
@@ -1287,48 +1433,52 @@ class _WallHeader extends StatelessWidget {
     return Positioned(
       left: Spacing.md,
       top: Spacing.md,
-      child: Material(
-        // 实底，不做半透明：墙上封面的颜色太杂，透过去会读不清。
-        color: scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(Radii.pill),
-        elevation: 3,
-        shadowColor: Colors.black45,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, Spacing.md, 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              IconButton(
-                key: const ValueKey<String>('poster-wall-close'),
-                tooltip: '关闭海报墙',
-                onPressed: onClose,
-                icon: const Icon(Icons.arrow_back, size: 20),
-                constraints: const BoxConstraints.tightFor(
-                  width: 36,
-                  height: 36,
+      child: _WallChromeFade(
+        visible: visible,
+        child: Material(
+          key: const ValueKey<String>('poster-wall-header'),
+          // 实底，不做半透明：墙上封面的颜色太杂，透过去会读不清。
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(Radii.pill),
+          elevation: 3,
+          shadowColor: Colors.black45,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, Spacing.md, 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                IconButton(
+                  key: const ValueKey<String>('poster-wall-close'),
+                  tooltip: '关闭海报墙',
+                  onPressed: onClose,
+                  icon: const Icon(Icons.arrow_back, size: 20),
+                  constraints: const BoxConstraints.tightFor(
+                    width: 36,
+                    height: 36,
+                  ),
+                  padding: EdgeInsets.zero,
                 ),
-                padding: EdgeInsets.zero,
-              ),
-              const SizedBox(width: Spacing.xxs),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    '播放队列',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
+                const SizedBox(width: Spacing.xxs),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '播放队列',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
-                  Text(
-                    subtitle,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
+                    Text(
+                      subtitle,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1971,6 +2121,7 @@ class _GrownPosterCard extends StatelessWidget {
     required this.onPlayIndex,
     required this.onOpenNowPlaying,
     this.onCover,
+    this.showBadge = true,
   });
 
   final ValueListenable<NowPlayingData> data;
@@ -1986,6 +2137,9 @@ class _GrownPosterCard extends StatelessWidget {
   final ValueChanged<int> onPlayIndex;
   final VoidCallback onOpenNowPlaying;
   final ValueChanged<ImageProvider<Object>>? onCover;
+
+  /// 正在播放大卡左上角那颗「正在播放 · 序号」标签要不要露着
+  final bool showBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -2004,6 +2158,7 @@ class _GrownPosterCard extends StatelessWidget {
     return _CurrentCard(
       data: data,
       track: track,
+      index: index,
       onCover: onCover,
       lyricAt: lyricAt,
       onTogglePlay: onTogglePlay,
@@ -2011,6 +2166,7 @@ class _GrownPosterCard extends StatelessWidget {
       onNext: onNext,
       onSeek: onSeek,
       onOpenNowPlaying: onOpenNowPlaying,
+      showBadge: showBadge,
     );
   }
 }
@@ -2019,6 +2175,7 @@ class _CurrentCard extends StatelessWidget {
   const _CurrentCard({
     required this.data,
     required this.track,
+    required this.index,
     this.onCover,
     required this.lyricAt,
     required this.onTogglePlay,
@@ -2026,10 +2183,14 @@ class _CurrentCard extends StatelessWidget {
     required this.onNext,
     required this.onSeek,
     required this.onOpenNowPlaying,
+    this.showBadge = true,
   });
 
   final ValueListenable<NowPlayingData> data;
   final Track track;
+
+  /// 这首在队列里的下标（标签上的序号就是它 +1）
+  final int index;
   final ValueChanged<ImageProvider<Object>>? onCover;
   final String? Function(int positionMs)? lyricAt;
   final Future<void> Function() onTogglePlay;
@@ -2037,6 +2198,9 @@ class _CurrentCard extends StatelessWidget {
   final Future<void> Function() onNext;
   final ValueChanged<double> onSeek;
   final VoidCallback onOpenNowPlaying;
+
+  /// 墙静止时标签跟着淡出（位置留着，卡片不重排）
+  final bool showBadge;
 
   /// 只把「读进度」的那一小块挂上监听，别让整张卡每 250ms 重建一遍
   Widget _live(Widget Function(NowPlayingData now) builder) =>
@@ -2114,22 +2278,31 @@ class _CurrentCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Row(
+                    // 顶端对齐：标签的上边距要跟左边距一样（居中对齐时它会
+                    // 因为右边那颗 40 的图标按钮往下让出十来像素）
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Container(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: veryCompact ? 8 : Spacing.sm,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.primary,
-                          borderRadius: BorderRadius.circular(Radii.pill),
-                        ),
-                        child: Text(
-                          '正在播放',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onPrimary,
-                            fontSize: veryCompact ? 9 : null,
-                            fontWeight: FontWeight.w700,
+                      AnimatedOpacity(
+                        key: const ValueKey<String>('poster-current-badge'),
+                        opacity: showBadge ? 1 : 0,
+                        duration: _PosterWallPageState._chromeFade,
+                        curve: Curves.easeOut,
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: veryCompact ? 8 : Spacing.sm,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primary,
+                            borderRadius: BorderRadius.circular(Radii.pill),
+                          ),
+                          child: Text(
+                            index >= 0 ? '正在播放·${index + 1}' : '正在播放',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onPrimary,
+                              fontSize: veryCompact ? 9 : null,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                       ),

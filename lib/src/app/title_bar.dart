@@ -538,11 +538,13 @@ class WindowChrome extends StatelessWidget {
         immersiveMode,
         pointerNearTop,
         pageOwnsWindowControls,
+        wallOwnsWindowControls,
       ]),
       // 两种隐藏：沉浸模式下指针离开顶部就隐；页面自带按钮时整层让位
       builder: (BuildContext context, Widget? child) {
         final bool hidden =
             pageOwnsWindowControls.value ||
+            wallOwnsWindowControls.value ||
             (immersiveMode.value && !pointerNearTop.value);
         return IgnorePointer(
           ignoring: hidden,

@@ -1,6 +1,8 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lamp_player/src/app/immersive_chrome.dart';
+import 'package:lamp_player/src/app/window_controls.dart';
 import 'package:lamp_player/src/features/player/now_playing_page.dart';
 import 'package:lamp_player/src/features/player/playback_queue.dart';
 import 'package:lamp_player/src/features/player/poster_wall_page.dart';
@@ -11,6 +13,30 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../support/fake_library.dart';
 
 const Color _seed = Color(0xFF2196F3);
+
+/// 墙上自绘窗口按钮需要的依赖；测试里只关心「有没有占位」。
+class _FakeWindowControls implements WindowControls {
+  @override
+  Stream<bool> get maximizeChanges => const Stream<bool>.empty();
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<bool> isMaximized() async => false;
+
+  @override
+  Future<void> minimize() async {}
+
+  @override
+  Future<void> setTitle(String title) async {}
+
+  @override
+  Future<void> startDragging() async {}
+
+  @override
+  Future<bool> toggleMaximize() async => false;
+}
 
 void main() {
   testWidgets('海报墙显示队列、正在播放的大卡和播放控制', (WidgetTester tester) async {
@@ -418,5 +444,298 @@ void main() {
       findsNothing,
       reason: '拉到最远时序号太小，应该收起来',
     );
+  });
+
+  testWidgets('大卡左上角标签写着「正在播放·序号」，离左边和上边一样远', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '标签曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 0,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+
+    expect(find.text('正在播放·3'), findsOneWidget);
+    expect(find.text('正在播放'), findsNothing, reason: '后面一定要带序号');
+
+    final Rect box = tester.getRect(
+      find.byKey(const ValueKey<String>('poster-grown-box')),
+    );
+    final Rect badge = tester.getRect(
+      find.byKey(const ValueKey<String>('poster-current-badge')),
+    );
+    expect(badge.left - box.left, closeTo(badge.top - box.top, 0.5));
+  });
+
+  testWidgets('静止五秒后角上的控件淡出，鼠标一动就回来；换歌不算操作', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '静止曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 0,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+
+    double headerOpacity() => tester
+        .widget<AnimatedOpacity>(
+          find
+              .ancestor(
+                of: find.byKey(const ValueKey<String>('poster-wall-close')),
+                matching: find.byType(AnimatedOpacity),
+              )
+              .first,
+        )
+        .opacity;
+
+    expect(headerOpacity(), 1);
+
+    // 中途换歌：这一下只换画面，不该把倒计时推回去
+    await tester.pump(const Duration(seconds: 3));
+    data.value = NowPlayingData(
+      track: tracks[3],
+      isPlaying: true,
+      position: 0,
+      duration: 180,
+      isAvailable: true,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(headerOpacity(), 0, reason: '换歌不刷新倒计时，五秒照样淡出');
+    expect(
+      tester
+          .widget<AnimatedOpacity>(
+            find.byKey(const ValueKey<String>('poster-current-badge')),
+          )
+          .opacity,
+      0,
+      reason: '大卡上的标签跟着一起淡出',
+    );
+
+    // 鼠标动一下：整簇回来
+    final TestGesture mouse = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+    );
+    await mouse.addPointer(location: const Offset(120, 120));
+    await mouse.moveTo(const Offset(420, 260));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(headerOpacity(), 1);
+    await mouse.removePointer();
+  });
+
+  testWidgets('设置里关掉自动隐藏后不再淡出，选择会存下来', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 6; i += 1)
+        sampleTrack(title: '隐藏曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 0);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[0],
+        isPlaying: true,
+        position: 0,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('poster-wall-settings')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('静止后隐藏控件'), findsOneWidget);
+    await tester.tap(find.text('静止后隐藏控件'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('poster-wall-settings-close')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final double before = tester
+        .widget<AnimatedOpacity>(
+          find
+              .ancestor(
+                of: find.byKey(const ValueKey<String>('poster-wall-close')),
+                matching: find.byType(AnimatedOpacity),
+              )
+              .first,
+        )
+        .opacity;
+    expect(before, 1);
+
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      tester
+          .widget<AnimatedOpacity>(
+            find
+                .ancestor(
+                  of: find.byKey(const ValueKey<String>('poster-wall-close')),
+                  matching: find.byType(AnimatedOpacity),
+                )
+                .first,
+          )
+          .opacity,
+      1,
+      reason: '关掉之后静止多久都不隐藏',
+    );
+
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('poster_wall_auto_hide_chrome'), isFalse);
+  });
+
+  testWidgets('墙开着时由墙自己画窗口按钮，关掉后交还全局那层', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    addTearDown(() => wallOwnsWindowControls.value = false);
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 6; i += 1)
+        sampleTrack(title: '窗口键曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 0);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[0],
+        isPlaying: true,
+        position: 0,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    expect(wallOwnsWindowControls.value, isFalse);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          windowControls: _FakeWindowControls(),
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(wallOwnsWindowControls.value, isTrue, reason: '两套按钮不能叠着');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(wallOwnsWindowControls.value, isFalse, reason: '关掉墙要交还');
   });
 }
