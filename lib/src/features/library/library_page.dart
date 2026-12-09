@@ -21,6 +21,7 @@ import '../../app/tray_controller.dart';
 import '../../common/common.dart';
 import '../../common/frame_log.dart';
 import '../../common/hang_log.dart';
+import '../../common/memory_log.dart';
 import '../../common/text/pinyin_key.dart';
 import '../../rust/api/db.dart' as db;
 import '../../rust/api/desktop_lyrics.dart' as desktop_lyrics;

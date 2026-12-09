@@ -225,6 +225,22 @@ class PosterWallScene {
     );
   }
 
+  /// 视口加两格溢出后覆盖的块范围；只需它就能判断「可见集合有没有变」。
+  ({int bx0, int bx1, int by0, int by1}) visibleBounds(
+    Offset camera,
+    Size viewport,
+  ) {
+    final double overscan = metrics.pitch * 2;
+    return (
+      bx0: ((camera.dx - overscan) / metrics.blockWidth).floor(),
+      bx1: ((camera.dx + viewport.width + overscan) / metrics.blockWidth)
+          .floor(),
+      by0: ((camera.dy - overscan) / metrics.blockHeight).floor(),
+      by1: ((camera.dy + viewport.height + overscan) / metrics.blockHeight)
+          .floor(),
+    );
+  }
+
   /// 镜头 [camera] 下要画的格子：屏幕四周各多留两个格距。
   List<PosterWallTile> visibleTiles(Offset camera, Size viewport) {
     if (songCount <= 0) {

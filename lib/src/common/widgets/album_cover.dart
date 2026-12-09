@@ -94,6 +94,7 @@ class AlbumCover extends StatefulWidget {
     this.circular = false,
     this.decodeScale = 1,
     this.evictOnDispose,
+    this.onProvider,
   });
 
   /// 封面缓存文件路径；空字符串或 `null` 表示没有封面。
@@ -141,6 +142,10 @@ class AlbumCover extends StatefulWidget {
   /// 同一份解码结果；飞行一结束它就卸载，顺手 evict 会把真正落地要显示的那份
   /// 一起清掉——大封面在落地的第一帧退回灰底阴影盘，等重新解码。
   final bool? evictOnDispose;
+
+  /// 实际拿去解码的 provider（含 `ResizeImage` 档位）；页面可以在卸载时
+  /// 精确 `evict()` 它，而不用清整块图片缓存。
+  final ValueChanged<ImageProvider<Object>>? onProvider;
 
   @override
   State<AlbumCover> createState() => _AlbumCoverState();
@@ -428,6 +433,7 @@ class _AlbumCoverState extends State<AlbumCover>
               cacheWidth: _decodeWidthFor(widget.size),
               size: widget.size,
               evictOnDispose: widget.evictOnDispose,
+              onProvider: widget.onProvider,
               fallback: _fallback(context),
             ),
     );
@@ -467,6 +473,7 @@ class _CoverImage extends StatefulWidget {
     required this.size,
     required this.fallback,
     this.evictOnDispose,
+    this.onProvider,
   });
 
   final File file;
@@ -477,6 +484,8 @@ class _CoverImage extends StatefulWidget {
 
   /// 覆盖「按尺寸决定要不要 evict」的默认行为
   final bool? evictOnDispose;
+
+  final ValueChanged<ImageProvider<Object>>? onProvider;
 
   final Widget fallback;
 
@@ -575,6 +584,7 @@ class _CoverImageState extends State<_CoverImage> {
       return;
     }
     _provider = provider;
+    widget.onProvider?.call(provider);
     // 已经解过（含正在解）：冷静期没有意义，当帧画出来
     if (imageAlreadyCached(provider)) {
       _ready = true;

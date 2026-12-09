@@ -564,6 +564,8 @@ extension _PlaybackSection on _LibraryPageState {
       return Future<void>.value();
     }
     _posterWallOpen = true;
+    hangMark('界面：打开海报墙');
+    printMemory('海报墙 打开前');
     return Navigator.of(context)
         .push(
           PosterWallPageRoute(
@@ -588,6 +590,7 @@ extension _PlaybackSection on _LibraryPageState {
         )
         .whenComplete(() {
           _posterWallOpen = false;
+          hangMark('界面：关闭海报墙');
         });
   }
 
