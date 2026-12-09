@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -108,6 +109,13 @@ class _PosterWallPageState extends State<PosterWallPage>
   /// 墙里实际用过的封面解码档；卸载时逐个 evict，别把 40MB 缓存额度留在墙上。
   final Set<ImageProvider<Object>> _coverProviders = <ImageProvider<Object>>{};
 
+  /// 已建好的格子 widget；换歌只影响「正在播放」那一两张，其余直接复用。
+  final Map<String, Widget> _tileWidgets = <String, Widget>{};
+
+  /// 正在缩回去的上一张大卡。
+  _OutgoingGrown? _outgoing;
+  late final AnimationController _outgoingMove;
+
   Duration _lastTick = Duration.zero;
   int _layoutEpoch = 0;
   PosterWallMetrics? _metrics;
@@ -162,6 +170,15 @@ class _PosterWallPageState extends State<PosterWallPage>
       ),
     );
     _entrance.forward();
+    _outgoingMove =
+        AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 460),
+        )..addStatusListener((AnimationStatus status) {
+          if (status == AnimationStatus.completed && mounted) {
+            setState(() => _outgoing = null);
+          }
+        });
   }
 
   @override
@@ -176,20 +193,167 @@ class _PosterWallPageState extends State<PosterWallPage>
   @override
   void dispose() {
     _openMemTimer?.cancel();
+    _precacheTimer?.cancel();
     printMemory('海报墙 关闭');
     for (final ImageProvider<Object> provider in _coverProviders) {
       unawaited(provider.evict());
     }
     _coverProviders.clear();
     _cameraPos.dispose();
+    _outgoingMove.dispose();
     widget.data.removeListener(_onData);
     _entrance.dispose();
     _ticker.dispose();
     super.dispose();
   }
 
+  /// 按「这一格还该不该重建」的键复用 widget。
+  ///
+  /// 换歌时只有 `isCurrent` 变，其余格子的 widget 实例完全一样，`Stack` 的
+  /// `updateChildren` 会直接跳过，不再把整面墙 rebuild 一遍（那一下就是
+  /// 切歌刚开始的停顿）。
+  List<Widget> _tilesFor(
+    PosterWallScene scene,
+    PosterWallViewport viewport,
+    List<Track> tracks,
+    int current,
+  ) {
+    final bool showIndex = _showIndex && _zoom > PosterWallMetrics.zoomMin;
+    final bool minimal = _zoom <= PosterWallMetrics.zoomMin;
+    final List<Widget> out = <Widget>[];
+    final Set<String> alive = <String>{};
+    for (final PosterWallTile tile in scene.visibleTiles(
+      _camera.position,
+      viewport.size,
+    )) {
+      if (tile.grown) {
+        continue;
+      }
+      final bool isCurrent = tile.song == current;
+      // 只有放大卡所在的那一块会重排；别的块版式没变，widget 可以原样复用。
+      final PosterWallSlot? grown = scene.grown;
+      final bool inGrownBlock =
+          grown != null && grown.bx == tile.slot.bx && grown.by == tile.slot.by;
+      final String grownKey = inGrownBlock
+          ? '${grown.bx}:${grown.by}:${grown.slot}'
+          : 'plain';
+      final String cacheKey =
+          '${tile.slot.bx}:${tile.slot.by}:${tile.slot.slot}'
+          '|${tracks[tile.song].path}'
+          '|$isCurrent|$_layoutEpoch|$grownKey'
+          '|${_tint.toStringAsFixed(2)}|$_lightsOut'
+          '|$showIndex|$minimal'
+          '|${scene.metrics.pitch.toStringAsFixed(1)}';
+      alive.add(cacheKey);
+      out.add(
+        _tileWidgets.putIfAbsent(
+          cacheKey,
+          () => _WallTile(
+            key: ValueKey<String>(
+              'poster-tile-${tile.slot.bx}:'
+              '${tile.slot.by}:${tile.slot.slot}',
+            ),
+            tile: tile,
+            wave: _entrance,
+            waveCamera: _waveCamera,
+            pitch: scene.metrics.pitch,
+            track: tracks[tile.song],
+            songIndex: tile.song,
+            current: isCurrent,
+            layoutEpoch: _layoutEpoch,
+            tint: _tint,
+            lightsOut: _lightsOut,
+            showIndex: showIndex,
+            minimal: minimal,
+            radius: tile.cells.shortSide >= 3
+                ? scene.metrics.radiusLarge
+                : scene.metrics.radiusSmall,
+            onCover: _trackCover,
+            onTap: () => _growTile(tile),
+          ),
+        ),
+      );
+    }
+    _tileWidgets.removeWhere((String key, Widget _) => !alive.contains(key));
+    return out;
+  }
+
+  /// 旧大卡缩回它原本的小格并淡出，和新卡放大同时进行。
+  void _startOutgoing(PosterWallScene scene, PosterWallSlot grown) {
+    final PosterWallTile tile = scene.tileAt(grown);
+    _outgoing = _OutgoingGrown(
+      song: tile.song,
+      from: tile.rect,
+      to: scene.plainRectAt(grown),
+      radius: scene.metrics.radiusSmall,
+    );
+    _outgoingMove.forward(from: 0);
+  }
+
   void _trackCover(ImageProvider<Object> provider) {
     _coverProviders.add(provider);
+  }
+
+  /// 已经在放大档预取过的封面（`下标|解码宽度|路径`）。
+  final Set<String> _precachedCovers = <String>{};
+
+  Timer? _precacheTimer;
+
+  /// 墙停稳之后，趁没人动的那会儿把「下一首」的封面先解到放大档。
+  ///
+  /// 绝不能在换卡那一帧去解：三张 640 的封面同时解码，光栅线程会卡出
+  /// 十几毫秒的尖峰，正好落在卡刚起步的那几帧上。等动画（460ms）走完
+  /// 再动手，那时的解码只落在静止画面上，看不出来。
+  void _scheduleCoverPrecache() {
+    _precacheTimer?.cancel();
+    if (!mounted) {
+      return;
+    }
+    _precacheTimer = Timer(
+      const Duration(milliseconds: 600),
+      _precacheCovers,
+    );
+  }
+
+  void _precacheCovers() {
+    final PosterWallScene? scene = _scene;
+    final PosterWallSlot? grown = scene?.grown;
+    final List<Track> tracks = widget.queue.tracks;
+    if (!mounted || scene == null || grown == null || tracks.isEmpty) {
+      return;
+    }
+    // 镜头 / 卡还在动就再等一会儿：解码和动画抢同一块光栅时间照样会掉帧。
+    if (_ticker.isActive) {
+      _scheduleCoverPrecache();
+      return;
+    }
+    final double side = scene.tileAt(grown).rect.width;
+    final double dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
+    if (_precachedCovers.length > 64) {
+      _precachedCovers.clear();
+    }
+    // 只预取「下一首」（切歌跟随的下一个目标），别的邻居没人会在大卡上用。
+    final int index = _currentIndex + 1;
+    if (index < 0 || index >= tracks.length) {
+      return;
+    }
+    final String? cover = tracks[index].coverPath;
+    if (cover == null || cover.isEmpty) {
+      return;
+    }
+    final String key = '$index|${coverDecodeWidth(side, dpr)}|$cover';
+    if (!_precachedCovers.add(key)) {
+      return;
+    }
+    final ImageProvider<Object> provider = _coverProviderFor(cover, side, dpr);
+    _coverProviders.add(provider);
+    unawaited(
+      precacheImage(
+        provider,
+        context,
+        onError: (Object error, StackTrace? stackTrace) {},
+      ),
+    );
   }
 
   /// 可见集合变了才 setState；拖动期间绝大多数帧只更新 `_cameraPos`。
@@ -226,8 +390,9 @@ class _PosterWallPageState extends State<PosterWallPage>
   void _onTick(Duration elapsed) {
     final double raw = (elapsed - _lastTick).inMicroseconds / 1000000;
     _lastTick = elapsed;
-    // 卡顿一下回来时别让镜头一步窜很远。
-    final double dt = raw.clamp(0.0, 0.05);
+    // 卡顿一下回来时别让镜头一步窜很远；刚启动那帧 elapsed 可能还是 0，
+    // 给一个 60fps 的步长，否则镜头会原地停一帧再走。
+    final double dt = raw <= 0 ? 1 / 60 : raw.clamp(0.0, 0.05);
     final bool moved = _camera.step(dt);
     if (moved) {
       _publishCamera();
@@ -310,6 +475,7 @@ class _PosterWallPageState extends State<PosterWallPage>
     }
     // 入场波的延迟按这一刻的屏幕位置算，之后镜头怎么动都不影响。
     _waveCamera = _camera.position;
+    _scheduleCoverPrecache();
   }
 
   void _followCurrent({required bool animate}) {
@@ -329,9 +495,16 @@ class _PosterWallPageState extends State<PosterWallPage>
       setState(() {});
       return;
     }
+    // 和手动点格一致：新位置那张小格从自己的位置长成大卡，
+    // 不是让旧大卡平移过去（那样看起来就是原地换了内容）。
+    final PosterWallSlot? oldGrown = _grown;
+    if (oldGrown != null) {
+      _startOutgoing(scene, oldGrown);
+    }
+    final Rect from = scene.rectAt(copy);
     setState(() {
       _grown = copy;
-      _growFromRect = null;
+      _growFromRect = from;
       _scene = scene.withGrown(copy);
     });
     final Offset target = _scene!.centerTarget(copy, viewport);
@@ -342,6 +515,7 @@ class _PosterWallPageState extends State<PosterWallPage>
       _camera.snapTo(target);
     }
     _publishCamera();
+    _scheduleCoverPrecache();
   }
 
   void _ensureLayout(Size size) {
@@ -378,6 +552,7 @@ class _PosterWallPageState extends State<PosterWallPage>
       final Offset center = Offset(size.width / 2, size.height / 2);
       final Offset world = oldCamera + center;
       _camera.snapTo(world * (metrics.pitch / oldMetrics.pitch) - center);
+      _scheduleCoverPrecache();
     }
   }
 
@@ -418,6 +593,9 @@ class _PosterWallPageState extends State<PosterWallPage>
       return;
     }
     hangMark('海报墙：换卡 ${tile.song + 1}');
+    if (_grown != null) {
+      _startOutgoing(scene, _grown!);
+    }
     final PosterWallScene next = scene.withGrown(tile.slot);
     final Rect from = tile.rect;
     setState(() {
@@ -427,6 +605,7 @@ class _PosterWallPageState extends State<PosterWallPage>
     });
     _camera.animateTo(next.centerTarget(tile.slot, viewport));
     _ensureTicking();
+    _scheduleCoverPrecache();
   }
 
   void _locateCurrent() {
@@ -813,9 +992,13 @@ class _PosterWallPageState extends State<PosterWallPage>
         },
         child: Focus(
           autofocus: true,
-          child: ValueListenableBuilder<NowPlayingData>(
-            valueListenable: widget.data,
-            builder: (BuildContext context, NowPlayingData data, Widget? child) {
+          // 这里刻意不再挂 `ValueListenableBuilder(data)`：进度每 250ms 推一次，
+          // 挂上等于整面墙连同大卡一起重建（一次十几毫秒，切歌时正好叠上换卡）。
+          // 换歌只看下标，`_onData` 已经 setState；卡片自己的进度由
+          // `_GrownPosterCard` 内部的监听负责。
+          child: Builder(
+            builder: (BuildContext context) {
+              final NowPlayingData data = widget.data.value;
               final List<Track> tracks = widget.queue.tracks;
               final bool empty = tracks.isEmpty;
               final int current = _currentIndex >= 0
@@ -842,9 +1025,13 @@ class _PosterWallPageState extends State<PosterWallPage>
                       cursor: SystemMouseCursors.grab,
                       child: Stack(
                         clipBehavior: Clip.none,
+                        // 每个孩子都要带 key：外层这些层是条件出现的，靠下标匹配
+                        // 会让「旧大卡退场层撤掉」那一刻把新大卡的元素顶掉重挂，
+                        // 于是刚长完的大卡又从小格重新长一遍。
                         children: <Widget>[
                           if (scene != null && viewport != null && !empty)
                             Positioned.fill(
+                              key: const ValueKey<String>('poster-wall-field'),
                               child: AnimatedBuilder(
                                 animation: _cameraPos,
                                 builder:
@@ -858,42 +1045,12 @@ class _PosterWallPageState extends State<PosterWallPage>
                                   child: Stack(
                                     clipBehavior: Clip.none,
                                     children: <Widget>[
-                                      ...scene
-                                          .visibleTiles(
-                                            _camera.position,
-                                            viewport.size,
-                                          )
-                                          .where(
-                                            (PosterWallTile tile) =>
-                                                !tile.grown,
-                                          )
-                                          .map(
-                                            (PosterWallTile tile) => _WallTile(
-                                              key: ValueKey<String>(
-                                                'poster-tile-${tile.slot.bx}:'
-                                                '${tile.slot.by}:${tile.slot.slot}',
-                                              ),
-                                              tile: tile,
-                                              wave: _entrance,
-                                              waveCamera: _waveCamera,
-                                              pitch: scene.metrics.pitch,
-                                              track: tracks[tile.song],
-                                              songIndex: tile.song,
-                                              current: tile.song == current,
-                                              layoutEpoch: _layoutEpoch,
-                                              tint: _tint,
-                                              lightsOut: _lightsOut,
-                                              showIndex:
-                                                  _showIndex &&
-                                                  _zoom >
-                                                      PosterWallMetrics.zoomMin,
-                                              radius: tile.cells.shortSide >= 3
-                                                  ? scene.metrics.radiusLarge
-                                                  : scene.metrics.radiusSmall,
-                                              onCover: _trackCover,
-                                              onTap: () => _growTile(tile),
-                                            ),
-                                          ),
+                                      ..._tilesFor(
+                                        scene,
+                                        viewport,
+                                        tracks,
+                                        current,
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -901,6 +1058,7 @@ class _PosterWallPageState extends State<PosterWallPage>
                             ),
                           if (empty)
                             Center(
+                              key: const ValueKey<String>('poster-wall-empty'),
                               child: Text(
                                 '队列还是空的，先从曲库播放一首',
                                 style: Theme.of(context).textTheme.bodyLarge
@@ -909,10 +1067,14 @@ class _PosterWallPageState extends State<PosterWallPage>
                             ),
                           if (!empty)
                             const IgnorePointer(
+                              key: ValueKey<String>('poster-wall-dim'),
                               child: ColoredBox(color: Color(0x52000000)),
                             ),
                           if (!empty)
                             IgnorePointer(
+                              key: const ValueKey<String>(
+                                'poster-wall-vignette',
+                              ),
                               child: DecoratedBox(
                                 decoration: BoxDecoration(
                                   gradient: RadialGradient(
@@ -928,8 +1090,69 @@ class _PosterWallPageState extends State<PosterWallPage>
                                 child: const SizedBox.expand(),
                               ),
                             ),
+                          if (_outgoing != null && !empty)
+                            AnimatedBuilder(
+                              key: const ValueKey<String>(
+                                'poster-outgoing-card',
+                              ),
+                              animation: Listenable.merge(<Listenable>[
+                                _cameraPos,
+                                _outgoingMove,
+                              ]),
+                              // 旧卡整张只建一次（带自己的重绘边界）：缩回去的
+                              // 每帧只是换一次矩阵和透明度，不再重建封面。
+                              child: RepaintBoundary(
+                                child: SizedBox(
+                                  width: _outgoing!.from.width,
+                                  height: _outgoing!.from.height,
+                                  child: _SmallPoster(
+                                    track: tracks[_outgoing!.song],
+                                    index: _outgoing!.song,
+                                    current: false,
+                                    width: _outgoing!.from.width,
+                                    height: _outgoing!.from.height,
+                                    radius: _outgoing!.radius,
+                                    tint: _tint,
+                                    showIndex: false,
+                                    onCover: _trackCover,
+                                  ),
+                                ),
+                              ),
+                              builder: (BuildContext context, Widget? child) {
+                                final _OutgoingGrown out = _outgoing!;
+                                // 退场要立刻动身。用 easeInCubic 时前 20% 几乎是平的：
+                                // 镜头不动（自动切歌多半是邻格）的那一下，整张旧大卡会
+                                // 原地「钉」住一百多毫秒，看着就是开头的顿。
+                                final double p = Curves.easeOutCubic.transform(
+                                  _outgoingMove.value,
+                                );
+                                final Rect rect =
+                                    Rect.lerp(out.from, out.to, p) ?? out.to;
+                                return Positioned(
+                                  left: rect.left - _cameraPos.value.dx,
+                                  top: rect.top - _cameraPos.value.dy,
+                                  width: rect.width,
+                                  height: rect.height,
+                                  child: IgnorePointer(
+                                    child: Opacity(
+                                      opacity: (1 - p * 1.1).clamp(0.0, 1.0),
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(
+                                          out.radius,
+                                        ),
+                                        child: FittedBox(
+                                          fit: BoxFit.fill,
+                                          child: child,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
                           if (grownTile != null && scene != null)
                             AnimatedBuilder(
+                              key: const ValueKey<String>('poster-grown-layer'),
                               animation: _cameraPos,
                               builder: (BuildContext context, Widget? child) =>
                                   _GrownCardLayer(
@@ -1063,7 +1286,7 @@ class _WallHeader extends StatelessWidget {
     final ColorScheme scheme = theme.colorScheme;
     return Positioned(
       left: Spacing.md,
-      top: Spacing.xs,
+      top: Spacing.md,
       child: Material(
         // 实底，不做半透明：墙上封面的颜色太杂，透过去会读不清。
         color: scheme.surfaceContainerHigh,
@@ -1146,15 +1369,15 @@ class _GrownCardLayer extends StatefulWidget {
 
 class _GrownCardLayerState extends State<_GrownCardLayer>
     with SingleTickerProviderStateMixin {
-  static const Curve _spring = Cubic(0.16, 1.15, 0.30, 1);
+  // 放大过程要看得见：原来那条带过冲的曲线 60ms 就到位了，切歌时像「原地变大」。
+  static const Curve _grow = Cubic(0.20, 0.72, 0.25, 1);
 
   late final AnimationController _move;
   late Rect _from;
   late Rect _to;
   late final double _waveDelay;
 
-  Rect get _rect =>
-      Rect.lerp(_from, _to, _spring.transform(_move.value)) ?? _to;
+  Rect get _rect => Rect.lerp(_from, _to, _grow.transform(_move.value)) ?? _to;
 
   @override
   void initState() {
@@ -1170,16 +1393,9 @@ class _GrownCardLayerState extends State<_GrownCardLayer>
       vsync: this,
       duration: const Duration(milliseconds: 460),
       value: _from == _to ? 1 : 0,
-    )..addListener(_onMoveTick);
+    );
     if (_from != _to) {
       _move.forward();
-    }
-  }
-
-  /// 大卡自己每帧更新位置；只靠父级 rebuild 时，镜头一停就会卡在半路。
-  void _onMoveTick() {
-    if (mounted) {
-      setState(() {});
     }
   }
 
@@ -1212,13 +1428,27 @@ class _GrownCardLayerState extends State<_GrownCardLayer>
   @override
   Widget build(BuildContext context) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
-    final Rect rect = _rect;
-    return Positioned(
-      left: rect.left - widget.camera.dx,
-      top: rect.top - widget.camera.dy,
-      width: rect.width,
-      height: rect.height,
+    // 大卡跟着自己的框长大：框就是这个尺寸本身，第一帧只有小格那么大，
+    // 光栅化的量按面积一起涨，开头不会出现「一帧画掉一整张大卡」的尖峰
+    // （把尺寸钉在终点、只改缩放矩阵，最先画的恰恰是最大的一张）。
+    // 卡里的内容按长大之后的尺寸排一次版，过程中只按比例缩放摆放，
+    // 文字不逐帧重新折行、封面也不换解码档。
+    final Size target = _to.size;
+    return AnimatedBuilder(
+      animation: _move,
+      builder: (BuildContext context, Widget? child) {
+        final Rect rect = _rect;
+        return Positioned(
+          left: rect.left - widget.camera.dx,
+          top: rect.top - widget.camera.dy,
+          width: rect.width,
+          height: rect.height,
+          child: child!,
+        );
+      },
+      // 一帧只换一个矩形；卡本体是同一个元素，外面套自己的重绘边界。
       child: RepaintBoundary(
+        key: const ValueKey<String>('poster-grown-box'),
         child: AnimatedBuilder(
           animation: widget.wave,
           builder: (BuildContext context, Widget? child) {
@@ -1269,9 +1499,10 @@ class _GrownCardLayerState extends State<_GrownCardLayer>
                 borderRadius: BorderRadius.circular(widget.radius),
                 child: FittedBox(
                   fit: BoxFit.fill,
+                  clipBehavior: Clip.hardEdge,
                   child: SizedBox(
-                    width: widget.tile.rect.width,
-                    height: widget.tile.rect.height,
+                    width: target.width,
+                    height: target.height,
                     child: widget.content,
                   ),
                 ),
@@ -1300,6 +1531,7 @@ class _WallTile extends StatefulWidget {
     required this.showIndex,
     required this.radius,
     required this.onTap,
+    this.minimal = false,
     this.onCover,
   });
 
@@ -1318,6 +1550,9 @@ class _WallTile extends StatefulWidget {
   final double tint;
   final bool lightsOut;
   final bool showIndex;
+
+  /// 最远视角：只留封面，不画标题、歌手和序号。
+  final bool minimal;
   final double radius;
   final VoidCallback onTap;
   final ValueChanged<ImageProvider<Object>>? onCover;
@@ -1353,15 +1588,7 @@ class _WallTileState extends State<_WallTile>
       vsync: this,
       duration: const Duration(milliseconds: 460),
       value: 1,
-    )..addListener(_onMoveTick);
-  }
-
-  /// 重排时每帧更新自己的位置：以前靠父级 rebuild 顺带刷新，
-  /// 镜头先停住时格子会卡在半路。
-  void _onMoveTick() {
-    if (mounted) {
-      setState(() {});
-    }
+    );
   }
 
   @override
@@ -1386,19 +1613,26 @@ class _WallTileState extends State<_WallTile>
 
   @override
   Widget build(BuildContext context) {
-    final Rect rect = _rect;
-    Widget content = AnimatedBuilder(
+    // 内容按重排终点（[_to]）排一次版，重排过程中只按比例缩放摆放：
+    // 每帧按新尺寸重新排字会把 11 格的文字都重排一遍，换歌那一帧的
+    // 构建时间就是从这儿来的（`FittedBox` 只换摆放矩阵，不再量一次）。
+    final Size target = _to.size;
+    final Widget content = AnimatedBuilder(
       animation: widget.wave,
       // 封面只构建一次，入场每帧只重建外面这层透明 / 位移 / 缩放。
       child: _SmallPoster(
         track: widget.track,
         index: widget.songIndex,
         current: widget.current,
-        width: rect.width,
-        height: rect.height,
+        width: target.width,
+        height: target.height,
         radius: widget.radius,
         tint: widget.tint,
         showIndex: widget.showIndex,
+        minimal: widget.minimal,
+        // 墙上的小格一律按「最大那档格子」解一次封面：换视图 / 重排时
+        // 格子大小会在 2×2 和 3×3 之间跳，跟着尺寸取档等于每次都重解一张。
+        coverSide: widget.pitch * 3,
         onCover: widget.onCover,
       ),
       builder: (BuildContext context, Widget? child) {
@@ -1428,31 +1662,55 @@ class _WallTileState extends State<_WallTile>
         );
       },
     );
-    if (widget.lightsOut) {
-      content = Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          content,
-          const ColoredBox(color: Color(0xD1000000)),
-        ],
-      );
-    }
-    return Positioned(
-      left: rect.left,
-      top: rect.top,
-      width: rect.width,
-      height: rect.height,
-      // 命中也走页面级：格子是「世界坐标」的 Positioned，内层 Stack 的尺寸
-      // 只有一屏，点屏幕中间时逆变换后的世界坐标很容易落在它外面。
-      child: Semantics(
-        label: _tileLabel(widget.track, widget.songIndex, widget.current),
-        button: true,
-        onTap: widget.onTap,
+    // 关灯直接把封面本身压暗：叠半透明黑时，圆角/边缘的抗锯齿会把下面的
+    // 亮封面混出来，看着就是一圈漏光。
+    final Widget tinted = widget.lightsOut
+        ? ColorFiltered(
+            colorFilter: const ColorFilter.matrix(<double>[
+              0.18, 0, 0, 0, 0, //
+              0, 0.18, 0, 0, 0, //
+              0, 0, 0.18, 0, 0, //
+              0, 0, 0, 1, 0, //
+            ]),
+            child: content,
+          )
+        : content;
+    final Widget body = Semantics(
+      label: _tileLabel(widget.track, widget.songIndex, widget.current),
+      button: true,
+      onTap: widget.onTap,
+      // 每格一个重绘边界：重排时十一格的框都在变，没有边界的话整面墙
+      // （一整屏大小）每帧都要重画一遍。
+      child: RepaintBoundary(
         child: ClipRRect(
           borderRadius: BorderRadius.circular(widget.radius),
-          child: content,
+          child: FittedBox(
+            fit: BoxFit.fill,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              width: target.width,
+              height: target.height,
+              child: tinted,
+            ),
+          ),
         ),
       ),
+    );
+    // 重排每帧只换一个矩形，不 setState：格子元素和它整棵子树都不重建，
+    // 十一格的重排从「十一棵子树重搭」变成「十一次摆放」。
+    return AnimatedBuilder(
+      animation: _move,
+      builder: (BuildContext context, Widget? child) {
+        final Rect rect = _rect;
+        return Positioned(
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          child: child!,
+        );
+      },
+      child: body,
     );
   }
 
@@ -1479,6 +1737,8 @@ class _SmallPoster extends StatelessWidget {
     required this.radius,
     required this.tint,
     required this.showIndex,
+    this.minimal = false,
+    this.coverSide,
     this.onCover,
   });
 
@@ -1490,6 +1750,10 @@ class _SmallPoster extends StatelessWidget {
   final double radius;
   final double tint;
   final bool showIndex;
+  final bool minimal;
+
+  /// 封面按这个逻辑边长取解码档；为空时按实际显示的边长（大卡用）。
+  final double? coverSide;
   final ValueChanged<ImageProvider<Object>>? onCover;
 
   @override
@@ -1497,7 +1761,8 @@ class _SmallPoster extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
     final bool compact = math.min(width, height) < 96;
-    final bool showText = !compact && width > 120 && height > 86;
+    // 最远视角只留封面：标题、歌手在缩略图上本来也读不清。
+    final bool showText = !minimal && !compact && width > 120 && height > 86;
     final String artist = trackArtist(track);
     final double titleSize = (width * 0.085).clamp(11.0, 20.0);
 
@@ -1507,6 +1772,7 @@ class _SmallPoster extends StatelessWidget {
         _CoverFill(
           path: track.coverPath,
           label: track.title,
+          decodeSide: coverSide,
           onProvider: onCover,
         ),
         if (tint > 0) ColoredBox(color: scheme.surface.withValues(alpha: tint)),
@@ -1594,13 +1860,25 @@ class _SmallPoster extends StatelessWidget {
 }
 
 class _CoverFill extends StatelessWidget {
-  const _CoverFill({required this.path, required this.label, this.onProvider});
+  const _CoverFill({
+    required this.path,
+    required this.label,
+    this.onProvider,
+    this.decodeSide,
+    this.animateOnChange = false,
+  });
 
   final String? path;
   final String label;
 
+  /// 固定按这个逻辑边长取解码档（墙上的小格用）；为空时按实际显示边长。
+  final double? decodeSide;
+
   /// 这张图实际用的解码档；墙在卸载时按它精确回收。
   final ValueChanged<ImageProvider<Object>>? onProvider;
+
+  /// 换歌时旧封面先留着，等新图解码好再淡入（只有大卡用）。
+  final bool animateOnChange;
 
   @override
   Widget build(BuildContext context) {
@@ -1635,9 +1913,24 @@ class _CoverFill extends StatelessWidget {
       builder: (BuildContext context, BoxConstraints constraints) {
         // 按实际显示边长取解码档：小格不再统一抬到 160，省掉三成位图。
         final double side = math.max(
-          math.max(constraints.maxWidth, constraints.maxHeight),
+          decodeSide ??
+              math.max(
+                math.max(constraints.maxWidth, constraints.maxHeight),
+                32,
+              ),
           32,
         );
+        // 这一档要是已经解好了（邻居预取命中），就直接换图、不做淡入：
+        // 换歌那会儿大卡正在放大，再叠 340ms 的两层交叉淡化只是白烧合成。
+        final bool fade =
+            animateOnChange &&
+            !imageAlreadyCached(
+              _coverProviderFor(
+                cover,
+                side,
+                MediaQuery.devicePixelRatioOf(context),
+              ),
+            );
         return FittedBox(
           fit: BoxFit.cover,
           clipBehavior: Clip.hardEdge,
@@ -1646,6 +1939,7 @@ class _CoverFill extends StatelessWidget {
             size: side,
             radius: 0,
             evictOnDispose: false,
+            animateOnChange: fade,
             onProvider: onProvider,
           ),
         );
@@ -1653,6 +1947,14 @@ class _CoverFill extends StatelessWidget {
     );
   }
 }
+
+/// 与 [AlbumCover] 内部算出来的那份 provider 逐字段一致，预取才能命中同一份缓存。
+ImageProvider<Object> _coverProviderFor(String path, double side, double dpr) =>
+    ResizeImage.resizeIfNeeded(
+      coverDecodeWidth(side, dpr),
+      null,
+      FileImage(File(path)),
+    );
 
 class _GrownPosterCard extends StatelessWidget {
   const _GrownPosterCard({
@@ -1687,37 +1989,35 @@ class _GrownPosterCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<NowPlayingData>(
-      valueListenable: data,
-      builder: (BuildContext context, NowPlayingData now, Widget? child) {
-        if (isCurrent) {
-          return _CurrentCard(
-            now: now,
-            track: track,
-            onCover: onCover,
-            lyricAt: lyricAt,
-            onTogglePlay: onTogglePlay,
-            onPrevious: onPrevious,
-            onNext: onNext,
-            onSeek: onSeek,
-            onOpenNowPlaying: onOpenNowPlaying,
-          );
-        }
-        return _QueueCard(
-          track: track,
-          index: index,
-          total: total,
-          onCover: onCover,
-          onPlay: () => onPlayIndex(index),
-        );
-      },
+    // 进度每 250ms 推一次：整张卡都跟着重建的话，光这一下在 debug 里就要
+    // 十几毫秒，播放中每秒掉四帧。换歌才变的部分（封面 / 标题 / 按钮）留在
+    // 外面，「跟着进度走」的几块各自挂监听（见 [_CurrentCard]）。
+    if (!isCurrent) {
+      return _QueueCard(
+        track: track,
+        index: index,
+        total: total,
+        onCover: onCover,
+        onPlay: () => onPlayIndex(index),
+      );
+    }
+    return _CurrentCard(
+      data: data,
+      track: track,
+      onCover: onCover,
+      lyricAt: lyricAt,
+      onTogglePlay: onTogglePlay,
+      onPrevious: onPrevious,
+      onNext: onNext,
+      onSeek: onSeek,
+      onOpenNowPlaying: onOpenNowPlaying,
     );
   }
 }
 
 class _CurrentCard extends StatelessWidget {
   const _CurrentCard({
-    required this.now,
+    required this.data,
     required this.track,
     this.onCover,
     required this.lyricAt,
@@ -1728,7 +2028,7 @@ class _CurrentCard extends StatelessWidget {
     required this.onOpenNowPlaying,
   });
 
-  final NowPlayingData now;
+  final ValueListenable<NowPlayingData> data;
   final Track track;
   final ValueChanged<ImageProvider<Object>>? onCover;
   final String? Function(int positionMs)? lyricAt;
@@ -1738,10 +2038,18 @@ class _CurrentCard extends StatelessWidget {
   final ValueChanged<double> onSeek;
   final VoidCallback onOpenNowPlaying;
 
+  /// 只把「读进度」的那一小块挂上监听，别让整张卡每 250ms 重建一遍
+  Widget _live(Widget Function(NowPlayingData now) builder) =>
+      ValueListenableBuilder<NowPlayingData>(
+        valueListenable: data,
+        builder:
+            (BuildContext context, NowPlayingData now, Widget? child) =>
+                builder(now),
+      );
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final String? lyric = lyricAt?.call((now.position * 1000).round());
     final String artist = trackArtist(track);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
@@ -1773,8 +2081,9 @@ class _CurrentCard extends StatelessWidget {
             : compact
             ? 48
             : 56;
-        final bool showLyric =
-            lyric != null && lyric.trim().isNotEmpty && !veryCompact;
+        // 有逐字轴就留一块常驻的歌词槽：空的时候排成空盒子，不让行数
+        // 随进度变来变去（每 250ms 抖一次版比不显示更难受）
+        final bool showLyricSlot = lyricAt != null && !veryCompact;
 
         return Stack(
           fit: StackFit.expand,
@@ -1782,6 +2091,7 @@ class _CurrentCard extends StatelessWidget {
             _CoverFill(
               path: track.coverPath,
               label: track.title,
+              animateOnChange: true,
               onProvider: onCover,
             ),
             const DecoratedBox(
@@ -1865,56 +2175,72 @@ class _CurrentCard extends StatelessWidget {
                       ),
                     ),
                   ],
-                  if (showLyric)
+                  if (showLyricSlot)
                     Expanded(
                       child: Align(
                         alignment: Alignment.centerLeft,
-                        child: Text(
-                          lyric,
-                          maxLines: compact ? 1 : 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.86),
-                            fontSize: lyricSize,
-                            height: 1.35,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
+                        child: _live((NowPlayingData now) {
+                          final String? lyric = lyricAt?.call(
+                            (now.position * 1000).round(),
+                          );
+                          if (lyric == null || lyric.trim().isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          return Text(
+                            lyric,
+                            maxLines: compact ? 1 : 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.86),
+                              fontSize: lyricSize,
+                              height: 1.35,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          );
+                        }),
                       ),
                     )
                   else
                     const Spacer(),
                   SizedBox(height: compact ? Spacing.sm : Spacing.md),
-                  _SeekBar(
-                    position: now.position,
-                    duration: now.duration,
-                    onSeek: onSeek,
-                  ),
-                  SizedBox(height: veryCompact ? 2 : Spacing.xxs),
-                  Row(
-                    children: <Widget>[
-                      Text(
-                        formatDuration(now.position),
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.66),
-                          fontSize: veryCompact ? 9 : 10,
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
+                  _live(
+                    (NowPlayingData now) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        _SeekBar(
+                          position: now.position,
+                          duration: now.duration,
+                          onSeek: onSeek,
+                        ),
+                        SizedBox(height: veryCompact ? 2 : Spacing.xxs),
+                        Row(
+                          children: <Widget>[
+                            Text(
+                              formatDuration(now.position),
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.66),
+                                fontSize: veryCompact ? 9 : 10,
+                                fontFeatures: const <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                            const Spacer(),
+                            Text(
+                              formatDuration(now.duration),
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.66),
+                                fontSize: veryCompact ? 9 : 10,
+                                fontFeatures: const <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
                           ],
                         ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        formatDuration(now.duration),
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.66),
-                          fontSize: veryCompact ? 9 : 10,
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                   SizedBox(height: veryCompact ? Spacing.xxs : Spacing.xs),
                   Row(
@@ -1938,15 +2264,17 @@ class _CurrentCard extends StatelessWidget {
                       SizedBox(
                         width: controls,
                         height: controls,
-                        child: IconButton.filled(
-                          key: const ValueKey<String>('poster-play-pause'),
-                          tooltip: now.isPlaying ? '暂停' : '播放',
-                          onPressed: () => unawaited(onTogglePlay()),
-                          iconSize: veryCompact ? 22 : 30,
-                          icon: Icon(
-                            now.isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
+                        child: _live(
+                          (NowPlayingData now) => IconButton.filled(
+                            key: const ValueKey<String>('poster-play-pause'),
+                            tooltip: now.isPlaying ? '暂停' : '播放',
+                            onPressed: () => unawaited(onTogglePlay()),
+                            iconSize: veryCompact ? 22 : 30,
+                            icon: Icon(
+                              now.isPlaying
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                            ),
                           ),
                         ),
                       ),
@@ -2003,6 +2331,7 @@ class _QueueCard extends StatelessWidget {
         _CoverFill(
           path: track.coverPath,
           label: track.title,
+          animateOnChange: true,
           onProvider: onCover,
         ),
         const DecoratedBox(
@@ -2154,6 +2483,21 @@ class _SeekBar extends StatelessWidget {
       },
     );
   }
+}
+
+/// 上一张大卡缩回去的目标：旧 6×6 矩形 → 它原本的小格矩形。
+class _OutgoingGrown {
+  const _OutgoingGrown({
+    required this.song,
+    required this.from,
+    required this.to,
+    required this.radius,
+  });
+
+  final int song;
+  final Rect from;
+  final Rect to;
+  final double radius;
 }
 
 /// 镜头位置；[setSilently] 给 build 路径用（值已经改了，本次 build 会读到），

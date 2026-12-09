@@ -263,6 +263,74 @@ abstract interface class SessionStore {
   Future<void> save(SessionSnapshot snapshot);
 }
 
+/// 读取会话存档的一层薄封装。
+///
+/// 新存档整体存在 [PrefsSessionStore.sessionBlobKey] 这一个 key 里（一次写盘），
+/// 老存档仍是散在各 key 上。取值方法同名，解析代码两边共用。
+abstract interface class _KV {
+  double? getDouble(String key);
+  int? getInt(String key);
+  bool? getBool(String key);
+  String? getString(String key);
+  List<String>? getStringList(String key);
+}
+
+/// 有 blob 读 blob，没有就读散装的老 key（升级后第一次启动走这条）
+class _SnapshotReader implements _KV {
+  _SnapshotReader(this._prefs) : _map = _mapFor(_prefs);
+
+  final SharedPreferences _prefs;
+  final Map<String, Object?> _map;
+
+  static Map<String, Object?> _mapFor(SharedPreferences prefs) {
+    final String? raw = prefs.getString(PrefsSessionStore.sessionBlobKey);
+    return raw == null
+        ? const <String, Object?>{}
+        : PrefsSessionStore._decodeBlob(raw);
+  }
+
+  Object? _value(String key) =>
+      _map.containsKey(key) ? _map[key] : _prefs.get(key);
+
+  @override
+  double? getDouble(String key) {
+    final Object? value = _value(key);
+    if (value is num) {
+      return value.toDouble();
+    }
+    return value is String ? double.tryParse(value) : null;
+  }
+
+  @override
+  int? getInt(String key) {
+    final Object? value = _value(key);
+    if (value is num) {
+      return value.toInt();
+    }
+    return value is String ? int.tryParse(value) : null;
+  }
+
+  @override
+  bool? getBool(String key) {
+    final Object? value = _value(key);
+    return value is bool ? value : null;
+  }
+
+  @override
+  String? getString(String key) {
+    final Object? value = _value(key);
+    return value is String ? value : null;
+  }
+
+  @override
+  List<String>? getStringList(String key) {
+    final Object? value = _value(key);
+    return value is List
+        ? value.whereType<String>().toList(growable: false)
+        : null;
+  }
+}
+
 /// 基于 `shared_preferences` 的实现。
 class PrefsSessionStore implements SessionStore {
   const PrefsSessionStore();
@@ -363,10 +431,24 @@ class PrefsSessionStore implements SessionStore {
   /// 所以老存档要按等响度搬过来。
   static const int volumeCurveVersion = 2;
 
+  /// 整份会话存档的 key：一次 `setString` 就是一次写盘。
+  ///
+  /// 老存档是上面那批独立 key，`load` 会回退去读它们，第一次保存后落到这里。
+  static const String sessionBlobKey = 'session_blob_v1';
+
+  /// 保存时的「这次不动这一项」标记。
+  ///
+  /// 不能用 `null` 表示：`null` 在存档里的意思是「删掉」。两种语义必须分开，
+  /// 否则「启动期只写设置、不碰上次曲目」那条会被当成删除。
+  static const Object _keep = Object();
+
   @override
   Future<SessionSnapshot> load() async {
     try {
-      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final SharedPreferences raw = await SharedPreferences.getInstance();
+      // 取值走一层封装：新存档是 blob 里的同名字段，老存档是散在各 key 上，
+      // 下面的解析代码一份就够
+      final _KV prefs = _SnapshotReader(raw);
       double volume = (prefs.getDouble(volumeKey) ?? 1).clamp(0.0, 1.0);
       double lastVolume = (prefs.getDouble(lastVolumeKey) ?? 1).clamp(0.0, 1.0);
       if ((prefs.getInt(volumeCurveVersionKey) ?? 1) < volumeCurveVersion) {
@@ -374,9 +456,9 @@ class PrefsSessionStore implements SessionStore {
         // 迁移后立刻落版本号，避免每次启动都再搬一次
         volume = amplitudeToVolume(volume);
         lastVolume = amplitudeToVolume(lastVolume);
-        await prefs.setInt(volumeCurveVersionKey, volumeCurveVersion);
-        await prefs.setDouble(volumeKey, volume);
-        await prefs.setDouble(lastVolumeKey, lastVolume);
+        await raw.setInt(volumeCurveVersionKey, volumeCurveVersion);
+        await raw.setDouble(volumeKey, volume);
+        await raw.setDouble(lastVolumeKey, lastVolume);
       }
       return SessionSnapshot(
         volume: volume,
@@ -474,153 +556,144 @@ class PrefsSessionStore implements SessionStore {
   Future<void> save(SessionSnapshot snapshot) async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
-      await prefs.setDouble(volumeKey, snapshot.volume);
-      await prefs.setDouble(lastVolumeKey, snapshot.lastVolume);
-      // 记下曲线版本：以后换算法时才知道要不要迁移这一份存档
-      await prefs.setInt(volumeCurveVersionKey, volumeCurveVersion);
-      if (snapshot.writeLastTrack) {
-        final String? path = snapshot.lastTrackPath;
-        if (path == null || path.isEmpty) {
-          await prefs.remove(lastTrackKey);
-        } else {
-          await prefs.setString(lastTrackKey, path);
-        }
-        await prefs.setDouble(lastPositionKey, snapshot.lastPositionSecs);
-      }
-      await prefs.setBool(flowBackgroundKey, snapshot.flowBackground);
-      await prefs.setBool(circularCoversKey, snapshot.circularCovers);
-      await prefs.setString(repeatKey, snapshot.repeat.name);
-      await prefs.setBool(shuffleKey, snapshot.shuffle);
-      // 队列路径只在结构变化时才带过来，见 [SessionSnapshot.queuePaths]
-      final List<String>? queuePaths = snapshot.queuePaths;
-      if (queuePaths != null) {
-        await prefs.setStringList(queuePathsKey, queuePaths);
-      }
-      final int? queueIndex = snapshot.queueIndex;
-      if (queueIndex != null) {
-        await prefs.setInt(queueIndexKey, queueIndex);
-      }
-      final String? section = snapshot.section;
-      if (section == null || section.isEmpty) {
-        await prefs.remove(sectionKey);
-      } else {
-        await prefs.setString(sectionKey, section);
-      }
-      await prefs.setBool(railExpandedKey, snapshot.railExpanded);
-      await prefs.setBool(exclusiveKey, snapshot.exclusiveOutput);
-      await prefs.setBool(eqEnabledKey, snapshot.eqEnabled);
-      await prefs.setStringList(
-        eqGainsKey,
-        snapshot.eqGains
+      // **一次** setString = 一次整文件写入。
+      //
+      // 以前是逐个 key `await prefs.setXxx(...)`：Windows 的实现
+      // （`shared_preferences_windows`）每调一次 set 就把整份 prefs 文件
+      // 同步重写一遍（`_writePreferences` → `existsSync` + `writeAsStringSync`）。
+      // 这里五十来个 key 就是五十多次「建文件 + 写 + 关」，开着实时防护实测
+      // 吃掉 100ms 以上——而这正好发生在换歌第一帧之前，就是「按下下一首
+      // 顿一下」的真凶。整份快照现在压进一个 JSON，只写一次。
+      //
+      // 语义照旧：[_keep] = 这次不动存档里的那一项；`null` = 删掉那一项。
+      final Map<String, Object?> patch = <String, Object?>{
+        volumeKey: snapshot.volume,
+        lastVolumeKey: snapshot.lastVolume,
+        volumeCurveVersionKey: volumeCurveVersion,
+        lastTrackKey: snapshot.writeLastTrack
+            ? (snapshot.lastTrackPath == null ||
+                  snapshot.lastTrackPath!.isEmpty
+              ? null
+              : snapshot.lastTrackPath)
+            : _keep,
+        lastPositionKey: snapshot.writeLastTrack
+            ? snapshot.lastPositionSecs
+            : _keep,
+        flowBackgroundKey: snapshot.flowBackground,
+        circularCoversKey: snapshot.circularCovers,
+        repeatKey: snapshot.repeat.name,
+        shuffleKey: snapshot.shuffle,
+        queuePathsKey: snapshot.queuePaths ?? _keep,
+        queueIndexKey: snapshot.queueIndex ?? _keep,
+        sectionKey: snapshot.section == null || snapshot.section!.isEmpty
+            ? null
+            : snapshot.section,
+        railExpandedKey: snapshot.railExpanded,
+        exclusiveKey: snapshot.exclusiveOutput,
+        eqEnabledKey: snapshot.eqEnabled,
+        eqGainsKey: snapshot.eqGains
             .map((double gain) => gain.toStringAsFixed(1))
             .toList(growable: false),
-      );
-      final String? presetName = snapshot.eqPresetName;
-      if (presetName == null || presetName.isEmpty) {
-        await prefs.remove(eqPresetNameKey);
-      } else {
-        await prefs.setString(eqPresetNameKey, presetName);
-      }
-      await prefs.setStringList(
-        eqCustomPresetsKey,
-        snapshot.eqCustomPresets
+        eqPresetNameKey: snapshot.eqPresetName == null || snapshot.eqPresetName!.isEmpty
+            ? null
+            : snapshot.eqPresetName,
+        eqCustomPresetsKey: snapshot.eqCustomPresets
             .map((EqualizerPreset preset) => jsonEncode(preset.toJson()))
             .toList(growable: false),
-      );
-      await prefs.setInt(outputDeviceKey, snapshot.outputDevice);
-      await prefs.setBool(replayGainKey, snapshot.replayGain);
-      await prefs.setDouble(
-        replayGainReferenceKey,
-        snapshot.replayGainReference,
-      );
-      await prefs.setBool(replayGainTruePeakKey, snapshot.replayGainTruePeak);
-      await prefs.setDouble(crossfadeKey, snapshot.crossfadeSeconds);
-      await prefs.setBool(volumeFadeKey, snapshot.volumeFade);
-      await prefs.setBool(desktopLyricsKey, snapshot.desktopLyrics);
-      await prefs.setInt(
-        desktopLyricFontSizeKey,
-        snapshot.desktopLyricFontSize.clamp(
-          desktopLyricFontSizeMin,
-          desktopLyricFontSizeMax,
+        outputDeviceKey: snapshot.outputDevice,
+        replayGainKey: snapshot.replayGain,
+        replayGainReferenceKey: snapshot.replayGainReference,
+        replayGainTruePeakKey: snapshot.replayGainTruePeak,
+        crossfadeKey: snapshot.crossfadeSeconds,
+        volumeFadeKey: snapshot.volumeFade,
+        desktopLyricsKey: snapshot.desktopLyrics,
+        desktopLyricFontSizeKey: snapshot.desktopLyricFontSize
+            .clamp(desktopLyricFontSizeMin, desktopLyricFontSizeMax),
+        lyricFontFamilyKey: snapshot.lyricFontFamily,
+        lyricFontSizeKey: snapshot.lyricFontSize.clamp(
+          lyricFontSizeMin,
+          lyricFontSizeMax,
         ),
-      );
-      await prefs.setString(lyricFontFamilyKey, snapshot.lyricFontFamily);
-      await prefs.setInt(
-        lyricFontSizeKey,
-        snapshot.lyricFontSize.clamp(lyricFontSizeMin, lyricFontSizeMax),
-      );
-      await prefs.setInt(
-        lyricFontWeightKey,
-        snapshot.lyricFontWeight.clamp(lyricFontWeightMin, lyricFontWeightMax),
-      );
-      await prefs.setInt(
-        desktopLyricFontWeightKey,
-        snapshot.desktopLyricFontWeight.clamp(
+        lyricFontWeightKey: snapshot.lyricFontWeight.clamp(
           lyricFontWeightMin,
           lyricFontWeightMax,
         ),
-      );
-      await prefs.setBool(desktopLyricLockedKey, snapshot.desktopLyricLocked);
-      await prefs.setBool(
-        desktopLyricTwoLinesKey,
-        snapshot.desktopLyricTwoLines,
-      );
-      await prefs.setBool(
-        desktopLyricTranslationKey,
-        snapshot.desktopLyricTranslation,
-      );
-      final int? x = snapshot.desktopLyricX;
-      final int? y = snapshot.desktopLyricY;
-      if (x == null || y == null) {
-        await prefs.remove(desktopLyricXKey);
-        await prefs.remove(desktopLyricYKey);
-      } else {
-        await prefs.setInt(desktopLyricXKey, x);
-        await prefs.setInt(desktopLyricYKey, y);
-      }
-      await prefs.setString(lyricAlignmentKey, snapshot.lyricAlignment.name);
-      await prefs.setBool(showTranslationKey, snapshot.showTranslation);
-      await prefs.setBool(lyricBlurKey, snapshot.lyricBlur);
-      await prefs.setBool(lyricSpringKey, snapshot.lyricSpring);
-      await prefs.setStringList(lyricSourceOrderKey, snapshot.lyricSourceOrder);
-      await prefs.setBool(immersiveKey, snapshot.immersive);
-      await prefs.setString(sortKey, snapshot.sort?.name ?? '');
-      await prefs.setBool(sortAscendingKey, snapshot.sortAscending);
-      await prefs.setString(detailSortKey, snapshot.detailSort.name);
-      await prefs.setBool(detailAscendingKey, snapshot.detailAscending);
-      await prefs.setString(manualSortKey, snapshot.manualSort?.name ?? '');
-      await prefs.setBool(manualAscendingKey, snapshot.manualAscending);
-      await prefs.setString(
-        favoriteOrderKey,
-        jsonEncode(snapshot.favoriteOrder),
-      );
-      await prefs.setString(musicOrderKey, jsonEncode(snapshot.musicOrder));
-      await prefs.setBool(
-        coverBackfillAttemptedKey,
-        snapshot.coverBackfillAttempted,
-      );
-      if (snapshot.shortcutsJson.isEmpty) {
-        await prefs.remove(shortcutsKey);
-      } else {
-        await prefs.setString(shortcutsKey, snapshot.shortcutsJson);
-      }
-      await prefs.setBool(autoUpdateCheckKey, snapshot.autoUpdateCheck);
-      await prefs.setString(
-        updateCheckPeriodKey,
-        snapshot.updateCheckPeriod.name,
-      );
-      final DateTime? lastUpdateCheckAt = snapshot.lastUpdateCheckAt;
-      if (lastUpdateCheckAt == null) {
-        await prefs.remove(lastUpdateCheckKey);
-      } else {
-        await prefs.setInt(
-          lastUpdateCheckKey,
-          lastUpdateCheckAt.millisecondsSinceEpoch,
-        );
-      }
+        desktopLyricFontWeightKey: snapshot.desktopLyricFontWeight.clamp(
+          lyricFontWeightMin,
+          lyricFontWeightMax,
+        ),
+        desktopLyricLockedKey: snapshot.desktopLyricLocked,
+        desktopLyricTwoLinesKey: snapshot.desktopLyricTwoLines,
+        desktopLyricTranslationKey: snapshot.desktopLyricTranslation,
+        desktopLyricXKey: snapshot.desktopLyricX == null || snapshot.desktopLyricY == null
+            ? null
+            : snapshot.desktopLyricX,
+        desktopLyricYKey: snapshot.desktopLyricX == null || snapshot.desktopLyricY == null
+            ? null
+            : snapshot.desktopLyricY,
+        lyricAlignmentKey: snapshot.lyricAlignment.name,
+        showTranslationKey: snapshot.showTranslation,
+        lyricBlurKey: snapshot.lyricBlur,
+        lyricSpringKey: snapshot.lyricSpring,
+        lyricSourceOrderKey: snapshot.lyricSourceOrder,
+        immersiveKey: snapshot.immersive,
+        sortKey: snapshot.sort?.name ?? '',
+        sortAscendingKey: snapshot.sortAscending,
+        detailSortKey: snapshot.detailSort.name,
+        detailAscendingKey: snapshot.detailAscending,
+        manualSortKey: snapshot.manualSort?.name ?? '',
+        manualAscendingKey: snapshot.manualAscending,
+        favoriteOrderKey: jsonEncode(snapshot.favoriteOrder),
+        musicOrderKey: jsonEncode(snapshot.musicOrder),
+        coverBackfillAttemptedKey: snapshot.coverBackfillAttempted,
+        shortcutsKey: snapshot.shortcutsJson.isEmpty
+            ? null
+            : snapshot.shortcutsJson,
+        autoUpdateCheckKey: snapshot.autoUpdateCheck,
+        updateCheckPeriodKey: snapshot.updateCheckPeriod.name,
+        lastUpdateCheckKey: snapshot.lastUpdateCheckAt
+            ?.millisecondsSinceEpoch,
+      };
+      final Map<String, Object?> base = _blobBase(prefs);
+      patch.forEach((String key, Object? value) {
+        if (!identical(value, _keep)) {
+          base[key] = value;
+        }
+      });
+      await prefs.setString(sessionBlobKey, jsonEncode(base));
     } catch (_) {
       // 保存失败不影响当前会话
     }
+  }
+
+  /// 这次保存的底稿：已有的 blob，或者从散装的老 key 里捞最关键的三项。
+  ///
+  /// 只捞 `null` 语义会踩到的键（队列路径 / 上次曲目 / 上次进度）：其余键
+  /// 每次保存都整份写上，丢了也能补回来。
+  static Map<String, Object?> _blobBase(SharedPreferences prefs) {
+    final String? raw = prefs.getString(sessionBlobKey);
+    if (raw != null) {
+      return _decodeBlob(raw);
+    }
+    return <String, Object?>{
+      queuePathsKey: prefs.getStringList(queuePathsKey),
+      lastTrackKey: prefs.getString(lastTrackKey),
+      lastPositionKey: prefs.getDouble(lastPositionKey),
+    };
+  }
+
+  static Map<String, Object?> _decodeBlob(String raw) {
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map(
+          (Object? key, Object? value) => MapEntry('$key', value),
+        );
+      }
+    } on FormatException {
+      // 坏存档：当作空的，下一次保存会整份重写
+    }
+    return <String, Object?>{};
   }
 
   static LoopMode _parseRepeat(String? name) {
@@ -660,7 +733,7 @@ class PrefsSessionStore implements SessionStore {
 
   /// 曲库列表的排序：**没存过**（首次启动）用默认排序，空串 = 自定义，
   /// 未知值（老版本留下的脏数据）回退默认排序，别让曲库凭空换个顺序
-  static LibrarySort? _parseSongSort(SharedPreferences prefs) {
+  static LibrarySort? _parseSongSort(_KV prefs) {
     final String? name = prefs.getString(sortKey);
     if (name == null) {
       return LibrarySort.defaultSort;

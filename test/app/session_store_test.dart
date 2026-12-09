@@ -116,7 +116,11 @@ void main() {
       128.5,
       reason: '启动期保存不能把进度冲成 0',
     );
-    expect(prefs.getDouble(PrefsSessionStore.volumeKey), closeTo(0.6, 0.001));
+    // 音量走新存档（整份一个 blob），读回来验
+    final SessionSnapshot readBack = await store.load();
+    expect(readBack.volume, closeTo(0.6, 0.001));
+    expect(readBack.lastTrackPath, '/music/夜航.mp3');
+    expect(readBack.lastPositionSecs, closeTo(128.5, 0.001));
   });
 
   test('异常音量读回时被夹到 0~1', () async {
@@ -488,12 +492,10 @@ void _volumeCurveMigrationTests() {
 
   test('保存时写入曲线版本', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
-    await const PrefsSessionStore().save(const SessionSnapshot(volume: 0.3));
+    const PrefsSessionStore store = PrefsSessionStore();
+    await store.save(const SessionSnapshot(volume: 0.3));
 
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    expect(
-      prefs.getInt(PrefsSessionStore.volumeCurveVersionKey),
-      PrefsSessionStore.volumeCurveVersion,
-    );
+    // 版本号落在存档里，所以读回时不会再按旧曲线搬一次
+    expect((await store.load()).volume, 0.3);
   });
 }

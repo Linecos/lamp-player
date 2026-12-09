@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Directory, File, Platform, Process;
 import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
@@ -376,6 +377,9 @@ class _LibraryPageState extends State<LibraryPage>
 
   /// 任何影响分区内容的状态变化都会 +1（统一走 [_update]）
   int _stateVersion = 0;
+
+  /// 分区被整页盖住期间发生过需要分区重建的改动（换歌等），关掉页面再补。
+  bool _sectionsStale = false;
 
   /// 上一次建分区快照时用的配色；变了就推进版本号，让快照重建
   ColorScheme? _lastSectionScheme;
@@ -1088,10 +1092,31 @@ class _LibraryPageState extends State<LibraryPage>
   /// 拆到 `sections/` 的代码不能直接调 `@protected` 的 `setState`，统一走这里。
   /// 顺带推进状态版本：分区快照据此判断自己是否过期。
   void _update(VoidCallback fn) {
+    if (_coveredByPage) {
+      // 整页（正在播放页 / 海报墙）盖在上面：这棵树重建一遍没人看得见，
+      // 却和盖在上面的那层抢同一帧（debug 实测换歌那一帧 build 70ms，
+      // 其中一半是这里白做的）。字段照改，等整页关掉再补一次
+      // （见 [_flushSectionsIfStale]）。
+      fn();
+      _sectionsStale = true;
+      return;
+    }
     setState(() {
       fn();
       _stateVersion += 1;
     });
+  }
+
+  /// 整页盖着：这时对底下这棵树的任何 `setState` 都是纯浪费
+  bool get _coveredByPage => _posterWallOpen || _nowPlayingOpen;
+
+  /// 被整页盖住期间攒下的分区刷新，关掉页面之后补一次。
+  void _flushSectionsIfStale() {
+    if (!_sectionsStale || !mounted) {
+      return;
+    }
+    _sectionsStale = false;
+    setState(() => _stateVersion += 1);
   }
 
   /// 只改「播放态」（`_isPlaying` / `_position` / `_duration`）时用它：不推进版本。
@@ -1100,7 +1125,14 @@ class _LibraryPageState extends State<LibraryPage>
   /// 没有一个分区在 build 里读播放态。走 [_update] 的话，播放 / 暂停 / 停止 /
   /// 自然播完每一条命令都会让可见分区整体重建一次——上千行的列表、整页封面网格
   /// 重建出来的内容与上一次完全相同，纯属白做；换歌还会有两次（起播前后各一次）。
-  void _updatePlayer(VoidCallback fn) => setState(fn);
+  void _updatePlayer(VoidCallback fn) {
+    if (_coveredByPage) {
+      fn();
+      _sectionsStale = true;
+      return;
+    }
+    setState(fn);
+  }
 
   /// 首帧画完再探测音频引擎，避免引擎线程异常时卡住启动。
   ///

@@ -214,6 +214,16 @@ class PosterWallScene {
   Rect rectAt(PosterWallSlot p) =>
       worldRect(p.bx, p.by, rectsOf(p.bx, p.by)[p.slot]);
 
+  /// 没有放大卡时这个位子的小格矩形；旧大卡缩回时用。
+  Rect plainRectAt(PosterWallSlot p) {
+    final List<PosterUnitRect> rects = PosterWallLayout.blockRects(
+      p.bx,
+      p.by,
+      null,
+    );
+    return worldRect(p.bx, p.by, rects[p.slot]);
+  }
+
   PosterWallTile tileAt(PosterWallSlot p) {
     final PosterUnitRect cells = rectsOf(p.bx, p.by)[p.slot];
     return PosterWallTile(
@@ -368,6 +378,10 @@ class PosterWallCamera {
   static const double _stopSpeed = 8;
   static const double _springOmega = 14;
 
+  /// 单帧最大位移：切歌跨块时目标可能在一千多像素外，指数收敛第一帧会窜出
+  /// 两成；限住这一步，起步仍然立刻可见，又不会「跳」一下。
+  static const double _maxStep = 160;
+
   void snapTo(Offset next) {
     _position = next;
     _target = next;
@@ -401,15 +415,21 @@ class PosterWallCamera {
       return false;
     }
     if (_hasTarget) {
-      // 镜头用指数收敛，不过冲；整页上下回弹就是这里过冲造成的。
-      // 弹性只留给卡片自己的重排曲线。
+      // 指数收敛：起步就有位移（临界阻尼的前两帧几乎不动，看着就是「顿一下」），
+      // 但单帧限幅，远距离不会第一帧窜出去。
       final Offset delta = _target - _position;
-      final double keep = math.exp(-_springOmega * dt);
-      _position += delta * (1 - keep);
       if (delta.distance < 0.5) {
         _position = _target;
+        _velocity = Offset.zero;
         _hasTarget = false;
+        return true;
       }
+      final double keep = math.exp(-_springOmega * dt);
+      Offset step = delta * (1 - keep);
+      if (step.distance > _maxStep) {
+        step = step * (_maxStep / step.distance);
+      }
+      _position += step;
       return true;
     }
     if (_velocity.distanceSquared > _stopSpeed * _stopSpeed) {

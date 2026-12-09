@@ -27,6 +27,31 @@ bool samePlayerDevices(
   return true;
 }
 
+/// 把封面缩成任务栏缩略图够用的尺寸（PNG 字节）。
+///
+/// 系统给的缩略图框一般 170~200 像素见方，256 足够清晰又只占几十 KB；
+/// 解码与缩放都在引擎的 IO 线程上做，不占 UI 线程。
+Future<Uint8List?> shrinkCoverForTaskbar(Uint8List bytes) async {
+  ui.Codec? codec;
+  try {
+    codec = await ui.instantiateImageCodec(bytes, targetWidth: 256);
+    final ui.FrameInfo frame = await codec.getNextFrame();
+    try {
+      final ByteData? data = await frame.image.toByteData(
+        format: ui.ImageByteFormat.png,
+      );
+      return data?.buffer.asUint8List();
+    } finally {
+      frame.image.dispose();
+    }
+  } catch (_) {
+    // 解不出来就让原生侧保持上一张，不要把坏图送过去
+    return null;
+  } finally {
+    codec?.dispose();
+  }
+}
+
 extension _PlaybackSection on _LibraryPageState {
   /* ---------------------------------------------------------------- 播放 */
 
@@ -177,12 +202,42 @@ extension _PlaybackSection on _LibraryPageState {
     _requestCoverSeed(theme, seed);
   }
 
-  /// 前沿节流：正常换歌立刻生效，连点「下一首」时只落地最后一次。
+  /// 换主题一律落到「换歌动画走完之后」。
   ///
-  /// 每次换主题都是一次整树重建（实测 debug 下 ~70ms 的尖峰），一首一首跟着换
-  /// 在快速跳歌时会白烧一串。400ms 的窗口对正常听歌没有可感延迟——封面本身
-  /// 也是这个量级才画出来。
+  /// 每次换主题都是一次整树重建（实测 debug 下 ~70ms 的尖峰，连着两三帧）。
+  /// 以前是换歌当场就换色，于是这一串重建正好叠在海报墙大卡刚起步的那半秒里
+  /// —— 点卡片换卡（不换主题）流畅、点「下一首」（换主题）开头顿一下，差的就是它。
+  /// 等 460ms 的生长 / 退场走完再换色，这一下落在静止画面上，看不出来。
+  /// 连点「下一首」时只落地最后一次（[_pendingCoverSeed]）。
   void _requestCoverSeed(ThemeController theme, Color seed) {
+    if (_posterWallOpen || _nowPlayingOpen) {
+      // 整页盖着：换歌的动画就在眼前，先攒着，等它走完。
+      _pendingCoverSeed = seed;
+      _coverSeedTimer ??= Timer(_coverSeedDelay, _applyPendingCoverSeed);
+      return;
+    }
+    _applyCoverSeedNow(theme, seed);
+  }
+
+  void _applyPendingCoverSeed() {
+    _coverSeedTimer = null;
+    final Color? next = _pendingCoverSeed;
+    _pendingCoverSeed = null;
+    final ThemeController? theme = mounted ? ThemeScope.readOf(context) : null;
+    if (next == null || theme == null) {
+      return;
+    }
+    if (theme.coverSeed != next) {
+      theme.updateCoverSeed(next);
+    }
+    // 还在连点：下一个颜色再隔一个窗口落地
+    if (_pendingCoverSeed != null) {
+      _coverSeedTimer = Timer(_coverSeedDelay, _applyPendingCoverSeed);
+    }
+  }
+
+  /// 曲库页自己换歌：前沿节流，正常换歌立刻生效，连点「下一首」时只落地最后一次。
+  void _applyCoverSeedNow(ThemeController theme, Color seed) {
     if (_coverSeedTimer != null) {
       _pendingCoverSeed = seed;
       return;
@@ -201,6 +256,9 @@ extension _PlaybackSection on _LibraryPageState {
       }
     });
   }
+
+  /// 大卡的生长动画 460ms，留一点余量。
+  static const Duration _coverSeedDelay = Duration(milliseconds: 520);
 
   /// 起播时下发给引擎的 ReplayGain 增益（dB）。
   ///
@@ -424,17 +482,40 @@ extension _PlaybackSection on _LibraryPageState {
       return;
     }
     _taskbarCoverPath = path;
-    if (path == null || !File(path).existsSync()) {
+    if (path == null) {
       unawaited(TaskbarThumbnail.clearCover());
       return;
     }
-    try {
-      unawaited(TaskbarThumbnail.setCover(File(path).readAsBytesSync()));
-    } catch (error) {
-      // 封面文件读不动：悬停退回窗口截图，不影响播放
-      unawaited(TaskbarThumbnail.clearCover());
-      debugPrint('任务栏封面读取失败：$error');
-    }
+    // 同步读一张 1~2MB 的封面会把切歌那一帧卡掉几十毫秒（动画刚要起跑），
+    // 改异步读；读完再比对一次路径，快速连切时旧图不会盖住新图。
+    unawaited(() async {
+      try {
+        final File file = File(path);
+        if (!await file.exists()) {
+          if (_taskbarCoverPath == path) {
+            unawaited(TaskbarThumbnail.clearCover());
+          }
+          return;
+        }
+        final Uint8List bytes = await file.readAsBytes();
+        if (_taskbarCoverPath != path) {
+          return;
+        }
+        // 原图动辄一两千像素、上兆字节：原生侧在**平台线程**上解码，一张大的
+        // 要一百多毫秒，正好压住换歌起步那一帧（实测 120~140ms 的整段冻住，
+        // debug 和 profile 都一样）。先在这里缩到缩略图尺寸再送。
+        final Uint8List? small = await shrinkCoverForTaskbar(bytes);
+        if (_taskbarCoverPath != path || small == null) {
+          return;
+        }
+        await TaskbarThumbnail.setCover(small);
+      } catch (error) {
+        if (_taskbarCoverPath == path) {
+          unawaited(TaskbarThumbnail.clearCover());
+        }
+        debugPrint('任务栏封面读取失败：$error');
+      }
+    }());
   }
 
   /// 系统「播放」：暂停时继续，播完时从头开始；已经在播则忽略
@@ -553,6 +634,8 @@ extension _PlaybackSection on _LibraryPageState {
           _nowPlayingOpen = false;
           _nowPlayingDeviceTimer?.cancel();
           _nowPlayingDeviceTimer = null;
+          // 盖着的时候换过歌：分区的高亮（正在播放的那一行）在这里补上
+          _flushSectionsIfStale();
           // 这一页是内存大头（流光 + 大封面 + 歌词），关掉之后立刻补查一次
           MemoryGuard.checkSoon(delay: const Duration(seconds: 1));
         });
@@ -590,6 +673,8 @@ extension _PlaybackSection on _LibraryPageState {
         )
         .whenComplete(() {
           _posterWallOpen = false;
+          // 墙上切过的歌，回到分区再补一次高亮（墙盖着时故意没重建分区）
+          _flushSectionsIfStale();
           hangMark('界面：关闭海报墙');
         });
   }
