@@ -309,11 +309,9 @@ class _ThemeRevealState extends State<ThemeReveal>
 /// 压在它上面逐渐透明。每帧一次 `drawImageRect` + 一个 alpha，不重建任何
 /// widget，也不用 `saveLayer` —— 渐变靠 `dstIn` 色滤把图自身的 alpha 乘下去。
 class ThemeFadePainter extends CustomPainter {
-  ThemeFadePainter({
-    required this.image,
-    required Animation<double> progress,
-  }) : _progress = progress,
-       super(repaint: progress);
+  ThemeFadePainter({required this.image, required Animation<double> progress})
+    : _progress = progress,
+      super(repaint: progress);
 
   /// 换色前那一帧
   final ui.Image image;

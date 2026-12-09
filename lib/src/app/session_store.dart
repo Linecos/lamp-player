@@ -571,10 +571,9 @@ class PrefsSessionStore implements SessionStore {
         lastVolumeKey: snapshot.lastVolume,
         volumeCurveVersionKey: volumeCurveVersion,
         lastTrackKey: snapshot.writeLastTrack
-            ? (snapshot.lastTrackPath == null ||
-                  snapshot.lastTrackPath!.isEmpty
-              ? null
-              : snapshot.lastTrackPath)
+            ? (snapshot.lastTrackPath == null || snapshot.lastTrackPath!.isEmpty
+                  ? null
+                  : snapshot.lastTrackPath)
             : _keep,
         lastPositionKey: snapshot.writeLastTrack
             ? snapshot.lastPositionSecs
@@ -594,7 +593,8 @@ class PrefsSessionStore implements SessionStore {
         eqGainsKey: snapshot.eqGains
             .map((double gain) => gain.toStringAsFixed(1))
             .toList(growable: false),
-        eqPresetNameKey: snapshot.eqPresetName == null || snapshot.eqPresetName!.isEmpty
+        eqPresetNameKey:
+            snapshot.eqPresetName == null || snapshot.eqPresetName!.isEmpty
             ? null
             : snapshot.eqPresetName,
         eqCustomPresetsKey: snapshot.eqCustomPresets
@@ -607,8 +607,10 @@ class PrefsSessionStore implements SessionStore {
         crossfadeKey: snapshot.crossfadeSeconds,
         volumeFadeKey: snapshot.volumeFade,
         desktopLyricsKey: snapshot.desktopLyrics,
-        desktopLyricFontSizeKey: snapshot.desktopLyricFontSize
-            .clamp(desktopLyricFontSizeMin, desktopLyricFontSizeMax),
+        desktopLyricFontSizeKey: snapshot.desktopLyricFontSize.clamp(
+          desktopLyricFontSizeMin,
+          desktopLyricFontSizeMax,
+        ),
         lyricFontFamilyKey: snapshot.lyricFontFamily,
         lyricFontSizeKey: snapshot.lyricFontSize.clamp(
           lyricFontSizeMin,
@@ -625,10 +627,12 @@ class PrefsSessionStore implements SessionStore {
         desktopLyricLockedKey: snapshot.desktopLyricLocked,
         desktopLyricTwoLinesKey: snapshot.desktopLyricTwoLines,
         desktopLyricTranslationKey: snapshot.desktopLyricTranslation,
-        desktopLyricXKey: snapshot.desktopLyricX == null || snapshot.desktopLyricY == null
+        desktopLyricXKey:
+            snapshot.desktopLyricX == null || snapshot.desktopLyricY == null
             ? null
             : snapshot.desktopLyricX,
-        desktopLyricYKey: snapshot.desktopLyricX == null || snapshot.desktopLyricY == null
+        desktopLyricYKey:
+            snapshot.desktopLyricX == null || snapshot.desktopLyricY == null
             ? null
             : snapshot.desktopLyricY,
         lyricAlignmentKey: snapshot.lyricAlignment.name,
@@ -651,8 +655,7 @@ class PrefsSessionStore implements SessionStore {
             : snapshot.shortcutsJson,
         autoUpdateCheckKey: snapshot.autoUpdateCheck,
         updateCheckPeriodKey: snapshot.updateCheckPeriod.name,
-        lastUpdateCheckKey: snapshot.lastUpdateCheckAt
-            ?.millisecondsSinceEpoch,
+        lastUpdateCheckKey: snapshot.lastUpdateCheckAt?.millisecondsSinceEpoch,
       };
       final Map<String, Object?> base = _blobBase(prefs);
       patch.forEach((String key, Object? value) {

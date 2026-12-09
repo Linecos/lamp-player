@@ -721,9 +721,7 @@ void main() {
     );
   });
 
-  testWidgets('大卡左上角标签写着「正在播放·序号」，离左边和上边一样远', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('大卡左上角标签写着「正在播放·序号」，离左边和上边一样远', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -776,9 +774,7 @@ void main() {
     expect(badge.left - box.left, closeTo(badge.top - box.top, 0.5));
   });
 
-  testWidgets('静止五秒后角上的控件淡出，鼠标一动就回来；换歌不算操作', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('静止五秒后角上的控件淡出，鼠标一动就回来；换歌不算操作', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -964,9 +960,7 @@ void main() {
     expect(prefs.getBool('poster_wall_auto_hide_chrome'), isFalse);
   });
 
-  testWidgets('墙开着时由墙自己画窗口按钮，关掉后交还全局那层', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('墙开着时由墙自己画窗口按钮，关掉后交还全局那层', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1018,9 +1012,7 @@ void main() {
     expect(wallOwnsWindowControls.value, isFalse, reason: '关掉墙要交还');
   });
 
-  testWidgets('大卡歌词跟着「歌词字体」走，自绘的当前行也一样', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('大卡歌词跟着「歌词字体」走，自绘的当前行也一样', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1078,10 +1070,7 @@ void main() {
     await pumpWall(lyricFont: 'SimHei');
     await tester.pump();
     expect(painterFont(), 'SimHei');
-    expect(
-      tester.widget<Text>(find.text('第二句')).style?.fontFamily,
-      'SimHei',
-    );
+    expect(tester.widget<Text>(find.text('第二句')).style?.fontFamily, 'SimHei');
   });
 
   testWidgets('墙里空格暂停 / 播放，右方向键快进 5 秒', (WidgetTester tester) async {

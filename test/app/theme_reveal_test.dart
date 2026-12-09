@@ -116,9 +116,7 @@ void main() {
     );
   });
 
-  testWidgets('换歌换色带一层淡出：新配色同帧生效，旧画面淡完就撤', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('换歌换色带一层淡出：新配色同帧生效，旧画面淡完就撤', (WidgetTester tester) async {
     final ThemeController controller = ThemeController(
       initialMode: ThemeMode.light,
     );
@@ -233,4 +231,3 @@ void main() {
     expect(find.byKey(ThemeReveal.overlayKey), findsOneWidget);
   });
 }
-
