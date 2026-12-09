@@ -25,6 +25,7 @@ import 'now_playing_page.dart' show NowPlayingData;
 import 'playback_queue.dart';
 import 'poster_wall_geometry.dart';
 import 'poster_wall_layout.dart';
+import 'shortcuts.dart';
 
 /// 队列海报墙：把播放队列铺成一面可以四向拖动的墙。
 ///
@@ -42,6 +43,8 @@ class PosterWallPage extends StatefulWidget {
     required this.onPlayIndex,
     required this.onOpenNowPlaying,
     this.lyricsOf,
+    this.lyricFontFamily,
+    this.shortcuts = kDefaultShortcuts,
     this.windowControls,
   });
 
@@ -59,6 +62,15 @@ class PosterWallPage extends StatefulWidget {
   /// 走闭包而不是提前塞一份：歌词是异步读出来的，墙的卡片不会为它重建，
   /// 每 250ms 的进度 tick 里现取一次，读到就直接有词。
   final lyrics_api.TrackLyrics? Function()? lyricsOf;
+
+  /// 歌词字体（设置里的「歌词字体」）；为空表示跟随界面字体（主题）。
+  ///
+  /// 卡片里的歌词不走主题自带的文字层（当前行是 TextPainter 自绘），不显式传
+  /// 下去就永远落在默认字体上。
+  final String? lyricFontFamily;
+
+  /// 键位表：墙是独立路由，拿不到曲库页那份绑定，得自己再挂一遍
+  final List<ShortcutBinding> shortcuts;
 
   /// 自绘窗口控制；为空时（测试 / 非 Windows）只画页面内容。
   final WindowControls? windowControls;
@@ -159,10 +171,10 @@ class _PosterWallPageState extends State<PosterWallPage>
   /// 角上控件当前是否露着
   bool _chromeVisible = true;
 
-  Timer? _chromeTimer;
+  Timer? _chromeWatch;
 
-  /// 这一轮倒计时里指针动过没有；到点时动过就再等一轮，没动才淡出
-  bool _chromePoked = false;
+  /// 这一轮已经静止了几拍；指针一动清零
+  int _idleTicks = 0;
 
   static const String _tintKey = 'poster_wall_tint';
   static const String _lightsOutKey = 'poster_wall_lights_out';
@@ -171,8 +183,9 @@ class _PosterWallPageState extends State<PosterWallPage>
   static const String _zoomKey = 'poster_wall_zoom';
   static const String _autoHideChromeKey = 'poster_wall_auto_hide_chrome';
 
-  /// 静止多久开始淡出
-  static const Duration _chromeIdleDelay = Duration(seconds: 5);
+  /// 静止 5 秒开始淡出，按 250ms 一拍数：20 拍
+  static const Duration _chromeTick = Duration(milliseconds: 250);
+  static const int _chromeIdleTicks = 20;
 
   /// 淡出 / 淡入时长
   static const Duration _chromeFade = Duration(milliseconds: 220);
@@ -214,10 +227,11 @@ class _PosterWallPageState extends State<PosterWallPage>
 
   /// 指针动了一下：露出控件，并把倒计时推回原点。
   ///
-  /// 每帧都有一串 hover 事件，所以计时器只在没有的时候起一个，靠
-  /// [_chromePoked] 记「这一轮动没动过」—— 不按事件数造 Timer。
+  /// 不按事件数造 Timer（每帧都有一串 hover）：只挂一个 250ms 的周期计时，
+  /// 指针一动就把「已经静止了几拍」清零。这样真的是「最后一次动之后 5 秒」，
+  /// 而不是「第一拍没动之后再过 5 秒」——后者中间动一下就变成 10 秒。
   void _pokeChrome() {
-    _chromePoked = true;
+    _idleTicks = 0;
     if (!_autoHideChrome) {
       if (!_chromeVisible) {
         setState(() => _chromeVisible = true);
@@ -227,31 +241,32 @@ class _PosterWallPageState extends State<PosterWallPage>
     if (!_chromeVisible) {
       setState(() => _chromeVisible = true);
     }
-    _chromeTimer ??= Timer(_chromeIdleDelay, _onChromeTimer);
+    _chromeWatch ??= Timer.periodic(_chromeTick, _onChromeTick);
   }
 
-  void _onChromeTimer() {
-    _chromeTimer = null;
+  void _onChromeTick(Timer timer) {
     if (!mounted || !_autoHideChrome) {
+      timer.cancel();
+      _chromeWatch = null;
       return;
     }
-    if (_chromePoked) {
-      // 中途有过操作：再来一轮，从这次活动重新算五秒
-      _chromePoked = false;
-      _chromeTimer = Timer(_chromeIdleDelay, _onChromeTimer);
+    _idleTicks += 1;
+    if (_idleTicks < _chromeIdleTicks) {
       return;
     }
+    timer.cancel();
+    _chromeWatch = null;
     if (_chromeVisible) {
       setState(() => _chromeVisible = false);
     }
   }
 
   void _restartChromeTimer() {
-    _chromeTimer?.cancel();
-    _chromeTimer = null;
-    _chromePoked = false;
+    _chromeWatch?.cancel();
+    _chromeWatch = null;
+    _idleTicks = 0;
     if (_autoHideChrome) {
-      _chromeTimer = Timer(_chromeIdleDelay, _onChromeTimer);
+      _chromeWatch = Timer.periodic(_chromeTick, _onChromeTick);
     }
   }
 
@@ -260,8 +275,8 @@ class _PosterWallPageState extends State<PosterWallPage>
     _autoHideChrome = value;
     if (!value) {
       _chromeVisible = true;
-      _chromeTimer?.cancel();
-      _chromeTimer = null;
+      _chromeWatch?.cancel();
+      _chromeWatch = null;
     } else {
       _restartChromeTimer();
     }
@@ -280,7 +295,7 @@ class _PosterWallPageState extends State<PosterWallPage>
   void dispose() {
     _openMemTimer?.cancel();
     _precacheTimer?.cancel();
-    _chromeTimer?.cancel();
+    _chromeWatch?.cancel();
     if (widget.windowControls != null) {
       wallOwnsWindowControls.value = false;
     }
@@ -620,6 +635,7 @@ class _PosterWallPageState extends State<PosterWallPage>
     }
     final PosterWallMetrics? oldMetrics = _metrics;
     final Offset oldCamera = _camera.position;
+    final PosterWallViewport? oldViewport = _viewport;
     _metrics = metrics;
     _viewport = viewport;
     _visibleBounds = null;
@@ -637,12 +653,20 @@ class _PosterWallPageState extends State<PosterWallPage>
     }
     // 窗口改尺寸：所有格子直接落到新位置，不各自补一段 460ms 动画。
     _layoutEpoch += 1;
+    final Offset oldCenter = oldViewport == null
+        ? Offset(size.width / 2, size.height / 2)
+        : Offset(oldViewport.size.width / 2, oldViewport.size.height / 2);
+    final Offset newCenter = Offset(size.width / 2, size.height / 2);
     if (oldMetrics != null && oldMetrics.pitch != metrics.pitch) {
       // 换视角：保持屏幕中心底下是同一处墙面。
-      final Offset center = Offset(size.width / 2, size.height / 2);
-      final Offset world = oldCamera + center;
-      _camera.snapTo(world * (metrics.pitch / oldMetrics.pitch) - center);
+      final Offset world = oldCamera + oldCenter;
+      _camera.snapTo(world * (metrics.pitch / oldMetrics.pitch) - newCenter);
       _scheduleCoverPrecache();
+    } else if (oldViewport != null && oldCenter != newCenter) {
+      // 只改窗口大小（最大化 / 拖边框）：格子尺寸不变，镜头原地不动的话原来
+      // 居中的大卡就会被挤到左上角去，所以按视口中心差把整面墙挪回中间。
+      _camera.snapTo(oldCamera + oldCenter - newCenter);
+      _publishCamera();
     }
   }
 
@@ -706,6 +730,17 @@ class _PosterWallPageState extends State<PosterWallPage>
       _currentIndex = 0;
     }
     _followCurrent(animate: true);
+  }
+
+  /// 快进 / 快退；墙只拿到「绝对秒数」的 onSeek，当前位置自己算
+  void _seekBy(double seconds) {
+    final NowPlayingData now = widget.data.value;
+    final double duration = now.duration;
+    final double target = (now.position + seconds).clamp(
+      0.0,
+      duration > 0 ? duration : now.position + seconds,
+    );
+    widget.onSeek(target);
   }
 
   void _onPointerDown(PointerDownEvent event) {
@@ -1090,6 +1125,19 @@ class _PosterWallPageState extends State<PosterWallPage>
       backgroundColor: scheme.surfaceContainerLowest,
       body: CallbackShortcuts(
         bindings: <ShortcutActivator, VoidCallback>{
+          ...shortcutBindings(<ShortcutAction, VoidCallback>{
+            ShortcutAction.togglePlay: () =>
+                unawaited(widget.onTogglePlay()),
+            ShortcutAction.next: () => unawaited(widget.onNext()),
+            ShortcutAction.previous: () => unawaited(widget.onPrevious()),
+            ShortcutAction.seekForward: () => _seekBy(5),
+            ShortcutAction.seekBackward: () => _seekBy(-5),
+            ShortcutAction.locateCurrent: _locateCurrent,
+            ShortcutAction.mediaTogglePlay: () =>
+                unawaited(widget.onTogglePlay()),
+            ShortcutAction.mediaNext: () => unawaited(widget.onNext()),
+            ShortcutAction.mediaPrevious: () => unawaited(widget.onPrevious()),
+          }, bindings: widget.shortcuts),
           const SingleActivator(LogicalKeyboardKey.escape): () =>
               Navigator.of(context).maybePop(),
         },
@@ -1288,6 +1336,7 @@ class _PosterWallPageState extends State<PosterWallPage>
                                 total: total,
                                 isCurrent: grownTile.song == current,
                                 lyricsOf: widget.lyricsOf,
+                                lyricFontFamily: widget.lyricFontFamily,
                                 onTogglePlay: widget.onTogglePlay,
                                 onPrevious: widget.onPrevious,
                                 onNext: widget.onNext,
@@ -1295,7 +1344,6 @@ class _PosterWallPageState extends State<PosterWallPage>
                                 onPlayIndex: widget.onPlayIndex,
                                 onOpenNowPlaying: widget.onOpenNowPlaying,
                                 onCover: _trackCover,
-                                showBadge: _chromeVisible,
                               ),
                             ),
                         ],
@@ -2125,8 +2173,8 @@ class _GrownPosterCard extends StatelessWidget {
     required this.onSeek,
     required this.onPlayIndex,
     required this.onOpenNowPlaying,
+    this.lyricFontFamily,
     this.onCover,
-    this.showBadge = true,
   });
 
   final ValueListenable<NowPlayingData> data;
@@ -2135,6 +2183,7 @@ class _GrownPosterCard extends StatelessWidget {
   final int total;
   final bool isCurrent;
   final lyrics_api.TrackLyrics? Function()? lyricsOf;
+  final String? lyricFontFamily;
   final Future<void> Function() onTogglePlay;
   final Future<void> Function() onPrevious;
   final Future<void> Function() onNext;
@@ -2142,9 +2191,6 @@ class _GrownPosterCard extends StatelessWidget {
   final ValueChanged<int> onPlayIndex;
   final VoidCallback onOpenNowPlaying;
   final ValueChanged<ImageProvider<Object>>? onCover;
-
-  /// 正在播放大卡左上角那颗「正在播放 · 序号」标签要不要露着
-  final bool showBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -2166,12 +2212,12 @@ class _GrownPosterCard extends StatelessWidget {
       index: index,
       onCover: onCover,
       lyricsOf: lyricsOf,
+      lyricFontFamily: lyricFontFamily,
       onTogglePlay: onTogglePlay,
       onPrevious: onPrevious,
       onNext: onNext,
       onSeek: onSeek,
       onOpenNowPlaying: onOpenNowPlaying,
-      showBadge: showBadge,
     );
   }
 }
@@ -2190,15 +2236,19 @@ class _WallLyrics extends StatefulWidget {
     required this.playing,
     required this.rows,
     required this.fontSize,
+    this.fontFamily,
   });
 
   final List<lyrics_api.LyricLine> lines;
   final int positionMs;
   final bool playing;
 
-  /// 一屏排几句：小卡只排「本句 + 下一句」，正常卡排四句（跟 myMusic 的墙一致）
+  /// 一屏排几句：小卡只排「本句 + 下一句」，正常卡排四句
   final int rows;
   final double fontSize;
+
+  /// 设置里的「歌词字体」；为空时跟随界面字体
+  final String? fontFamily;
 
   @override
   State<_WallLyrics> createState() => _WallLyricsState();
@@ -2219,7 +2269,7 @@ class _WallLyricsState extends State<_WallLyrics> with TickerProviderStateMixin 
   /// 当前行的中心落在歌词槽的 46% 高处
   static const double _anchor = 0.46;
 
-  /// 字号下限：再矮的槽也不缩到看不清（myMusic 的 PosterMinLyricSp）
+  /// 字号下限：再矮的槽也不缩到看不清
   static const double _minSize = 14;
 
   late final AnimationController _rollAnim;
@@ -2372,8 +2422,6 @@ class _WallLyricsState extends State<_WallLyrics> with TickerProviderStateMixin 
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final double h = constraints.maxHeight;
-        // 字号预算还是 myMusic 那套「按框高反推」：这一屏要排的几句正文（相邻句缩到
-        // 0.72）+ 行距，有译文再多留一行译文；每句只按高度算、不看内容，换行时字号不动
         final int rows = widget.rows.clamp(1, 8);
         final double perBody =
             _bodyLineHeight * (1 + (rows - 1) * _contextScale) +
@@ -2408,7 +2456,6 @@ class _WallLyricsState extends State<_WallLyrics> with TickerProviderStateMixin 
   );
 
   /// 离当前行 [d] 行时的不透明度：当前 1，前后 0.62，再远 0.22 直至没有
-  /// （myMusic 的 posterLineAlpha，滚动中 d 是小数，所以是连续变淡）
   static double _lineAlpha(double d) {
     if (d <= 1) {
       return 1 - 0.38 * d;
@@ -2444,6 +2491,7 @@ class _WallLyricsState extends State<_WallLyrics> with TickerProviderStateMixin 
         fontSize: fontSize,
         height: _bodyLineHeight,
         fontWeight: weight,
+        fontFamily: widget.fontFamily,
       );
 
   Widget _paint(double h, double base) {
@@ -2454,8 +2502,6 @@ class _WallLyricsState extends State<_WallLyrics> with TickerProviderStateMixin 
     // 原文到译文的间距按字号走（写死 4px 在 15 号字下显得比行距还宽，
     // 译文看着离上一句远、离下一句近）
     final double transGap = base * 0.12;
-    // 只排两句时整块内容本来就是「本句 + 下一句」，锚点往上收一点，
-    // 别让下一句掉到槽外（四句的卡照 myMusic 的 46%）
     final double anchorY = h * (widget.rows <= 2 ? 0.34 : _anchor);
     // 窗口按 rows 定：小卡上方不留（只排本句和下一句），四句的卡上方留一句
     final bool wide = widget.rows >= 4;
@@ -2530,8 +2576,6 @@ class _WallLyricsState extends State<_WallLyrics> with TickerProviderStateMixin 
             );
       final String trans = _hasTranslation ? _translationOf(line) : '';
       final bool cjk = _cjk.hasMatch(trans);
-      // 消失照 myMusic：离当前行越远越淡，滚到槽口两端再淡一层，
-      // 所以是「淡出去」而不是到边上一刀切断
       final double distance = (i - _scroll).abs();
       final double alpha =
           _lineAlpha(distance) *
@@ -2547,9 +2591,6 @@ class _WallLyricsState extends State<_WallLyrics> with TickerProviderStateMixin 
           height: heights[k] + gap,
           child: Opacity(
             opacity: alpha,
-            // 译文不能按高度裁：滚动途中展开进度不到 1 时会被切出半截字，
-            // 放大后的卡上特别明显。照 myMusic 的做法——位置固定、只淡，
-            // 让周围行自己往上走
             child: Stack(
               clipBehavior: Clip.none,
               children: <Widget>[
@@ -2578,6 +2619,7 @@ class _WallLyricsState extends State<_WallLyrics> with TickerProviderStateMixin 
                               base * _translationScale * (cjk ? 1.0 : 0.94),
                           height: _translationLineHeight,
                           fontWeight: FontWeight.w500,
+                          fontFamily: widget.fontFamily,
                         ),
                       ),
                     ),
@@ -2646,24 +2688,27 @@ class _WallKaraokeState extends State<_WallKaraoke> {
     super.dispose();
   }
 
-  /// 排版并量出每个字的矩形；只在文本 / 样式 / 宽度变了才重排
-  void _layout(double width) {
+  /// 排版并量出每个字的矩形；只在文本 / 样式 / 宽度变了才重排。
+  ///
+  /// 样式必须先把 `DefaultTextStyle` 合进来：自绘的 `TextPainter` 不走文字的
+  /// 继承链，没合的话界面字体 / 歌词字体在这里全丢掉，当前行会掉回默认字体。
+  void _layout(double width, TextStyle sung, TextStyle unsung) {
     if (_width == width &&
         _base != null &&
         _text == widget.text &&
-        _sungStyle == widget.sung &&
-        _unsungStyle == widget.unsung) {
+        _sungStyle == sung &&
+        _unsungStyle == unsung) {
       return;
     }
     _width = width;
     _text = widget.text;
-    _sungStyle = widget.sung;
-    _unsungStyle = widget.unsung;
+    _sungStyle = sung;
+    _unsungStyle = unsung;
     _base?.dispose();
     _sung?.dispose();
-    final TextPainter base = _painter(widget.unsung, width);
+    final TextPainter base = _painter(unsung, width);
     _base = base;
-    _sung = _painter(widget.sung, width);
+    _sung = _painter(sung, width);
     final List<Rect> rects = <Rect>[];
     int cursor = 0;
     for (final lyrics_api.LyricWord word in widget.words) {
@@ -2700,9 +2745,13 @@ class _WallKaraokeState extends State<_WallKaraoke> {
 
   @override
   Widget build(BuildContext context) {
+    // 界面字体在 DefaultTextStyle 上，自绘这边得自己合一次
+    final TextStyle inherited = DefaultTextStyle.of(context).style;
+    final TextStyle sungStyle = inherited.merge(widget.sung);
+    final TextStyle unsungStyle = inherited.merge(widget.unsung);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        _layout(constraints.maxWidth);
+        _layout(constraints.maxWidth, sungStyle, unsungStyle);
         final TextPainter sung = _sung!;
         return Semantics(
           label: widget.text,
@@ -2800,12 +2849,12 @@ class _CurrentCard extends StatelessWidget {
     required this.index,
     this.onCover,
     required this.lyricsOf,
+    this.lyricFontFamily,
     required this.onTogglePlay,
     required this.onPrevious,
     required this.onNext,
     required this.onSeek,
     required this.onOpenNowPlaying,
-    this.showBadge = true,
   });
 
   final ValueListenable<NowPlayingData> data;
@@ -2815,14 +2864,12 @@ class _CurrentCard extends StatelessWidget {
   final int index;
   final ValueChanged<ImageProvider<Object>>? onCover;
   final lyrics_api.TrackLyrics? Function()? lyricsOf;
+  final String? lyricFontFamily;
   final Future<void> Function() onTogglePlay;
   final Future<void> Function() onPrevious;
   final Future<void> Function() onNext;
   final ValueChanged<double> onSeek;
   final VoidCallback onOpenNowPlaying;
-
-  /// 墙静止时标签跟着淡出（位置留着，卡片不重排）
-  final bool showBadge;
 
   /// 只把「读进度」的那一小块挂上监听，别让整张卡每 250ms 重建一遍
   Widget _live(Widget Function(NowPlayingData now) builder) =>
@@ -2905,27 +2952,22 @@ class _CurrentCard extends StatelessWidget {
                     // 因为右边那颗 40 的图标按钮往下让出十来像素）
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      AnimatedOpacity(
+                      Container(
                         key: const ValueKey<String>('poster-current-badge'),
-                        opacity: showBadge ? 1 : 0,
-                        duration: _PosterWallPageState._chromeFade,
-                        curve: Curves.easeOut,
-                        child: Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: veryCompact ? 8 : Spacing.sm,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.primary,
-                            borderRadius: BorderRadius.circular(Radii.pill),
-                          ),
-                          child: Text(
-                            index >= 0 ? '正在播放·${index + 1}' : '正在播放',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: theme.colorScheme.onPrimary,
-                              fontSize: veryCompact ? 9 : null,
-                              fontWeight: FontWeight.w700,
-                            ),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: veryCompact ? 8 : Spacing.sm,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primary,
+                          borderRadius: BorderRadius.circular(Radii.pill),
+                        ),
+                        child: Text(
+                          index >= 0 ? '正在播放·${index + 1}' : '正在播放',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onPrimary,
+                            fontSize: veryCompact ? 9 : null,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
@@ -2987,6 +3029,7 @@ class _CurrentCard extends StatelessWidget {
                         playing: now.isPlaying,
                         rows: lyricRows,
                         fontSize: lyricSize,
+                        fontFamily: lyricFontFamily,
                       );
                     }),
                   ),

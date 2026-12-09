@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lamp_player/src/app/immersive_chrome.dart';
 import 'package:lamp_player/src/app/window_controls.dart';
@@ -846,13 +847,17 @@ void main() {
 
     expect(headerOpacity(), 0, reason: '换歌不刷新倒计时，五秒照样淡出');
     expect(
-      tester
-          .widget<AnimatedOpacity>(
-            find.byKey(const ValueKey<String>('poster-current-badge')),
-          )
-          .opacity,
-      0,
-      reason: '大卡上的标签跟着一起淡出',
+      find.byKey(const ValueKey<String>('poster-current-badge')),
+      findsOneWidget,
+      reason: '大卡上的「正在播放·序号」常驻，不跟着四角控件淡出',
+    );
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey<String>('poster-current-badge')),
+        matching: find.byType(AnimatedOpacity),
+      ),
+      findsNothing,
+      reason: '标签不该挂在那层淡出上',
     );
 
     // 鼠标动一下：整簇回来
@@ -1011,5 +1016,186 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(wallOwnsWindowControls.value, isFalse, reason: '关掉墙要交还');
+  });
+
+  testWidgets('大卡歌词跟着「歌词字体」走，自绘的当前行也一样', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '字体曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 1,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    Future<void> pumpWall({String? lyricFont}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(_seed, fontFamily: 'SimSun'),
+          home: PosterWallPage(
+            queue: queue,
+            data: data,
+            lyricFontFamily: lyricFont,
+            lyricsOf: _karaokeSheet,
+            onTogglePlay: () async {},
+            onPrevious: () async {},
+            onNext: () async {},
+            onSeek: (_) {},
+            onPlayIndex: (_) {},
+            onOpenNowPlaying: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    dynamic painterFont() {
+      final CustomPainter? painter = _karaokePainter(tester);
+      return (painter! as dynamic).base.text.style.fontFamily;
+    }
+
+    // 歌词字体留空 = 跟随界面字体：自绘层得从 DefaultTextStyle 里把它捡回来
+    await pumpWall();
+    expect(painterFont(), 'SimSun');
+
+    // 单独指定歌词字体：普通行与自绘行都得换过去
+    await pumpWall(lyricFont: 'SimHei');
+    await tester.pump();
+    expect(painterFont(), 'SimHei');
+    expect(
+      tester.widget<Text>(find.text('第二句')).style?.fontFamily,
+      'SimHei',
+    );
+  });
+
+  testWidgets('墙里空格暂停 / 播放，右方向键快进 5 秒', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '键位曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 10,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+    int toggles = 0;
+    double? sought;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async => toggles += 1,
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (double seconds) => sought = seconds,
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(toggles, 1, reason: '墙是独立路由，空格得自己挂上');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(sought, closeTo(15, 1e-6));
+  });
+
+  testWidgets('窗口变大后大卡还在画面中央', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '缩放曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 0,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+
+    Offset relativeGrown() {
+      final Rect rect = tester.getRect(
+        find.byKey(const ValueKey<String>('poster-grown-card')),
+      );
+      final Size view = tester.view.physicalSize / tester.view.devicePixelRatio;
+      return rect.center - Offset(view.width / 2, view.height / 2);
+    }
+
+    final Offset before = relativeGrown();
+    // 最大化：视口一夜变大，格子尺寸不变
+    tester.view.physicalSize = const Size(1600, 1000);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    final Offset after = relativeGrown();
+    expect(
+      (after - before).distance,
+      lessThan(40),
+      reason: '窗口变大后原来居中的大卡应该还在中央，不能被挤到左上角',
+    );
   });
 }
