@@ -16,9 +16,11 @@ import '../../common/formatters/duration.dart';
 import '../../common/hang_log.dart';
 import '../../common/memory_log.dart';
 import '../../common/widgets/album_cover.dart';
+import '../../rust/api/lyrics.dart' as lyrics_api;
 import '../../rust/api/model.dart';
 import '../../theme/tokens.dart';
 import '../library/library_sort.dart' show trackArtist;
+import 'desktop_lyric_cue.dart' show karaokeLineEndMs;
 import 'now_playing_page.dart' show NowPlayingData;
 import 'playback_queue.dart';
 import 'poster_wall_geometry.dart';
@@ -39,7 +41,7 @@ class PosterWallPage extends StatefulWidget {
     required this.onSeek,
     required this.onPlayIndex,
     required this.onOpenNowPlaying,
-    this.lyricAt,
+    this.lyricsOf,
     this.windowControls,
   });
 
@@ -52,8 +54,11 @@ class PosterWallPage extends StatefulWidget {
   final ValueChanged<int> onPlayIndex;
   final VoidCallback onOpenNowPlaying;
 
-  /// 当前播放位置对应的歌词行；没有歌词时返回 null。
-  final String? Function(int positionMs)? lyricAt;
+  /// 当前曲目的歌词（整份时间轴）。
+  ///
+  /// 走闭包而不是提前塞一份：歌词是异步读出来的，墙的卡片不会为它重建，
+  /// 每 250ms 的进度 tick 里现取一次，读到就直接有词。
+  final lyrics_api.TrackLyrics? Function()? lyricsOf;
 
   /// 自绘窗口控制；为空时（测试 / 非 Windows）只画页面内容。
   final WindowControls? windowControls;
@@ -1282,7 +1287,7 @@ class _PosterWallPageState extends State<PosterWallPage>
                                 index: grownTile.song,
                                 total: total,
                                 isCurrent: grownTile.song == current,
-                                lyricAt: widget.lyricAt,
+                                lyricsOf: widget.lyricsOf,
                                 onTogglePlay: widget.onTogglePlay,
                                 onPrevious: widget.onPrevious,
                                 onNext: widget.onNext,
@@ -2113,7 +2118,7 @@ class _GrownPosterCard extends StatelessWidget {
     required this.index,
     required this.total,
     required this.isCurrent,
-    required this.lyricAt,
+    required this.lyricsOf,
     required this.onTogglePlay,
     required this.onPrevious,
     required this.onNext,
@@ -2129,7 +2134,7 @@ class _GrownPosterCard extends StatelessWidget {
   final int index;
   final int total;
   final bool isCurrent;
-  final String? Function(int positionMs)? lyricAt;
+  final lyrics_api.TrackLyrics? Function()? lyricsOf;
   final Future<void> Function() onTogglePlay;
   final Future<void> Function() onPrevious;
   final Future<void> Function() onNext;
@@ -2160,7 +2165,7 @@ class _GrownPosterCard extends StatelessWidget {
       track: track,
       index: index,
       onCover: onCover,
-      lyricAt: lyricAt,
+      lyricsOf: lyricsOf,
       onTogglePlay: onTogglePlay,
       onPrevious: onPrevious,
       onNext: onNext,
@@ -2171,13 +2176,630 @@ class _GrownPosterCard extends StatelessWidget {
   }
 }
 
+/// 大卡里的滚动歌词：一条固定行高的轨道，当前行停在视口中间，上下几行跟着
+/// 走位、按距离缩放。
+///
+/// 没有复用 `LyricsView`：那边带弹簧滚动、模糊、译文、边界渐隐，是按整页
+/// 播放详情设计的；塞进 300–460 的卡片里既贵也排不开。这里只要「换行时滑
+/// 一下」，所以用一条 `AnimationController` 把连续行号从旧值推到新值，同一
+/// 个滚动量决定位置和字号，行与行之间不会跳。边界不做渐隐，滚出槽口直接裁掉。
+class _WallLyrics extends StatefulWidget {
+  const _WallLyrics({
+    required this.lines,
+    required this.positionMs,
+    required this.playing,
+    required this.rows,
+    required this.fontSize,
+  });
+
+  final List<lyrics_api.LyricLine> lines;
+  final int positionMs;
+  final bool playing;
+
+  /// 一屏排几句：小卡只排「本句 + 下一句」，正常卡排四句（跟 myMusic 的墙一致）
+  final int rows;
+  final double fontSize;
+
+  @override
+  State<_WallLyrics> createState() => _WallLyricsState();
+}
+
+class _WallLyricsState extends State<_WallLyrics> with TickerProviderStateMixin {
+
+  static const Duration _roll = Duration(milliseconds: 280);
+
+  static const int _fillIntervalMs = 33;
+
+  static const double _bodyLineHeight = 1.18;
+  static const double _contextScale = 0.72;
+  static const double _lineGapEm = 0.42;
+  static const double _translationLineHeight = 1.25;
+  static const double _translationScale = 0.68;
+
+  /// 当前行的中心落在歌词槽的 46% 高处
+  static const double _anchor = 0.46;
+
+  /// 字号下限：再矮的槽也不缩到看不清（myMusic 的 PosterMinLyricSp）
+  static const double _minSize = 14;
+
+  late final AnimationController _rollAnim;
+  late final Ticker _fillTicker;
+
+  /// 逐字填色读的「现在唱到哪」，由 ticker 在 30 帧上推着走，不再等 250ms 的进度
+  final ValueNotifier<double> _fillMs = ValueNotifier<double>(0);
+  Duration _fillElapsed = Duration.zero;
+  Duration _fillAnchorElapsed = Duration.zero;
+  int _fillAnchorMs = 0;
+  int _fillReportedMs = 0;
+
+  /// 正在画的连续行号；行与行之间的 0.7 就是「滚到一半」
+  double _scroll = 0;
+  double _from = 0;
+  double _to = 0;
+  int _active = 0;
+
+  /// 去掉空行后的时间轴：LRC 里常有用空文本占位的间奏，留着就成一排空洞
+  List<lyrics_api.LyricLine> _lines = const <lyrics_api.LyricLine>[];
+
+  /// 整首里有没有译文（罗马音也算）
+  bool _hasTranslation = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _rollAnim = AnimationController(vsync: this, duration: _roll);
+    _fillTicker = createTicker(_onFillTick);
+    _lines = _filter(widget.lines);
+    _hasTranslation = _anyTranslation(_lines);
+    _active = _indexAt(widget.positionMs);
+    _scroll = _from = _to = _active.toDouble();
+    _syncFill();
+  }
+
+  @override
+  void dispose() {
+    _fillTicker.dispose();
+    _rollAnim.dispose();
+    _fillMs.dispose();
+    super.dispose();
+  }
+
+  List<lyrics_api.LyricLine> _filter(List<lyrics_api.LyricLine> lines) =>
+      <lyrics_api.LyricLine>[
+        for (final lyrics_api.LyricLine line in lines)
+          if (line.text.trim().isNotEmpty) line,
+      ];
+
+  static bool _anyTranslation(List<lyrics_api.LyricLine> lines) {
+    for (final lyrics_api.LyricLine line in lines) {
+      if (_translationOf(line).isNotEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// 同一时间戳的译文 / 罗马音用 `\n` 拼在一起；卡片里只放第一段（和桌面歌词
+  /// 一样：罗马音排在前就先看罗马音，跟文件本身的组织顺序一致）
+  static String _translationOf(lyrics_api.LyricLine line) {
+    for (final String part in line.translation.split('\n')) {
+      final String trimmed = part.trim();
+      if (trimmed.isNotEmpty) {
+        return trimmed;
+      }
+    }
+    return '';
+  }
+
+  /// 当前唱到第几行；还没到第一行时停在第一行
+  int _indexAt(int ms) {
+    final List<lyrics_api.LyricLine> lines = _lines;
+    if (lines.isEmpty) {
+      return 0;
+    }
+    int found = 0;
+    for (int i = 0; i < lines.length; i++) {
+      if (lines[i].timeMs > ms) {
+        break;
+      }
+      found = i;
+    }
+    return found;
+  }
+
+  /// 把逐字填色的时间轴对齐到刚收到的进度，然后按播放状态起停 ticker
+  void _syncFill() {
+    _fillAnchorMs = widget.positionMs;
+    _fillAnchorElapsed = _fillElapsed;
+    _fillReportedMs = widget.positionMs;
+    _fillMs.value = widget.positionMs.toDouble();
+    if (widget.playing) {
+      if (!_fillTicker.isTicking) {
+        _fillTicker.start();
+      }
+    } else if (_fillTicker.isTicking) {
+      _fillTicker.stop();
+    }
+  }
+
+  void _onFillTick(Duration elapsed) {
+    _fillElapsed = elapsed;
+    final double next =
+        _fillAnchorMs +
+        (elapsed - _fillAnchorElapsed).inMilliseconds.toDouble();
+    if (next - _fillReportedMs < _fillIntervalMs) {
+      return;
+    }
+    _fillReportedMs = next.toInt();
+    _fillMs.value = next;
+  }
+
+  @override
+  void didUpdateWidget(_WallLyrics oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.positionMs != widget.positionMs ||
+        oldWidget.playing != widget.playing) {
+      _syncFill();
+    }
+    // 换歌是整份时间轴换掉：换一套行、直接落位，别从上一首的行号滑过来
+    if (!identical(oldWidget.lines, widget.lines)) {
+      _rollAnim.stop();
+      _lines = _filter(widget.lines);
+      _hasTranslation = _anyTranslation(_lines);
+      _active = _indexAt(widget.positionMs);
+      _scroll = _from = _to = _active.toDouble();
+      return;
+    }
+    final int next = _indexAt(widget.positionMs);
+    if (next == _active) {
+      return;
+    }
+    _active = next;
+    // 拖进度条跳得远就免了这段动画，不然要滚一屏
+    final double gap = (next.toDouble() - _scroll).abs();
+    _from = _scroll;
+    _to = next.toDouble();
+    if (gap > 4) {
+      _rollAnim.stop();
+      _scroll = _to;
+    } else {
+      _rollAnim.forward(from: 0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double h = constraints.maxHeight;
+        // 字号预算还是 myMusic 那套「按框高反推」：这一屏要排的几句正文（相邻句缩到
+        // 0.72）+ 行距，有译文再多留一行译文；每句只按高度算、不看内容，换行时字号不动
+        final int rows = widget.rows.clamp(1, 8);
+        final double perBody =
+            _bodyLineHeight * (1 + (rows - 1) * _contextScale) +
+            _lineGapEm * rows +
+            (_hasTranslation
+                ? _translationLineHeight * _translationScale + 0.25
+                : 0);
+        final double base = math
+            .min(
+              widget.fontSize,
+              math.max(_minSize, (h / perBody * 2).floorToDouble() / 2),
+            )
+            .clamp(math.min(_minSize, widget.fontSize), widget.fontSize);
+        return ClipRect(
+          child: AnimatedBuilder(
+            animation: _rollAnim,
+            builder: (BuildContext context, Widget? child) {
+              _scroll =
+                  _from + (_to - _from) * Curves.easeOutCubic.transform(
+                    _rollAnim.value,
+                  );
+              return _paint(h, base);
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  static final RegExp _cjk = RegExp(
+    r'[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]',
+  );
+
+  /// 离当前行 [d] 行时的不透明度：当前 1，前后 0.62，再远 0.22 直至没有
+  /// （myMusic 的 posterLineAlpha，滚动中 d 是小数，所以是连续变淡）
+  static double _lineAlpha(double d) {
+    if (d <= 1) {
+      return 1 - 0.38 * d;
+    }
+    if (d <= 2) {
+      return 0.62 - 0.4 * (d - 1);
+    }
+    if (d <= 3) {
+      return 0.22 * (3 - d);
+    }
+    return 0;
+  }
+
+  /// 槽口两端的渐隐（顶上 0–16%、底下 80–100%）：行在滚出框之前先淡掉，
+  /// 不会到边上被切出半句
+  static double _edgeFade(double center, double height) {
+    if (height <= 0) {
+      return 1;
+    }
+    final double y = center / height;
+    if (y < 0.16) {
+      return (y / 0.16).clamp(0.0, 1.0);
+    }
+    if (y > 0.8) {
+      return ((1 - y) / 0.2).clamp(0.0, 1.0);
+    }
+    return 1;
+  }
+
+  TextStyle _style(double fontSize, FontWeight weight, Color color) =>
+      TextStyle(
+        color: color,
+        fontSize: fontSize,
+        height: _bodyLineHeight,
+        fontWeight: weight,
+      );
+
+  Widget _paint(double h, double base) {
+    final List<lyrics_api.LyricLine> lines = _lines;
+    final double bodyH = base * _bodyLineHeight;
+    final double transH = base * _translationScale * _translationLineHeight;
+    final double gap = base * _lineGapEm;
+    // 原文到译文的间距按字号走（写死 4px 在 15 号字下显得比行距还宽，
+    // 译文看着离上一句远、离下一句近）
+    final double transGap = base * 0.12;
+    // 只排两句时整块内容本来就是「本句 + 下一句」，锚点往上收一点，
+    // 别让下一句掉到槽外（四句的卡照 myMusic 的 46%）
+    final double anchorY = h * (widget.rows <= 2 ? 0.34 : _anchor);
+    // 窗口按 rows 定：小卡上方不留（只排本句和下一句），四句的卡上方留一句
+    final bool wide = widget.rows >= 4;
+    final int first = (_scroll - (wide ? 1 : 0)).floor();
+    final int last = (_scroll + (wide ? 2 : 1)).ceil();
+    // 每行的顶边 / 高度都跟着「离当前行多远」连续变：滚动途中高度也在变，
+    // 所以先把这一窗行排出来再定整体偏移，字才不会在换行时抖一下
+    final List<double> tops = <double>[];
+    final List<double> heights = <double>[];
+    final List<double> reveal = <double>[];
+    final List<double> scaleOf = <double>[];
+    double y = 0;
+    for (int i = first; i <= last; i++) {
+      final double distance = (i - _scroll).abs();
+      final double scale = distance <= 1
+          ? 1 - (1 - _contextScale) * distance
+          : _contextScale;
+      final bool inside = i >= 0 && i < lines.length;
+      final double transReveal =
+          inside && _hasTranslation ? (1 - distance).clamp(0.0, 1.0) : 0;
+      // 译文块的高度也要算进这一行：不然下一行会压到译文上，
+      // 视觉上就成了「译文离下面那句更近」
+      final double content = inside
+          ? bodyH * scale + (transReveal > 0 ? transReveal * (transGap + transH) : 0)
+          : 0;
+      tops.add(y);
+      heights.add(content);
+      reveal.add(transReveal);
+      scaleOf.add(scale);
+      y += content + gap;
+    }
+
+    // 当前行在哪儿：前后两行中心按滚动的小数部分插值，再把这个点放到锚高处
+    final double pos = _scroll.clamp(
+      0.0,
+      math.max(0.0, lines.length - 1).toDouble(),
+    );
+    final int k0 = math.min(pos.floor(), last) - first;
+    final int k1 = math.min(k0 + 1, last - first);
+    final double c0 = tops[k0] + heights[k0] / 2;
+    final double c1 = tops[k1] + heights[k1] / 2;
+    final double anchorCenter = c0 + (c1 - c0) * (pos - pos.floor());
+    final double offset = anchorY - anchorCenter;
+
+    final List<Widget> rows = <Widget>[];
+    for (int k = 0; k <= last - first; k++) {
+      final int i = first + k;
+      if (i < 0 || i >= lines.length) {
+        continue;
+      }
+      final lyrics_api.LyricLine line = lines[i];
+      final bool active = i == _active;
+      final double size = base * scaleOf[k];
+      final Widget main = active
+          ? _WallKaraoke(
+              text: line.text.trim(),
+              words: line.words,
+              lineEndMs: karaokeLineEndMs(line),
+              position: _fillMs,
+              sung: _style(size, FontWeight.w700, Colors.white),
+              unsung: _style(
+                size,
+                FontWeight.w700,
+                Colors.white.withValues(alpha: 0.55),
+              ),
+            )
+          : Text(
+              line.text.trim(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: _style(size, FontWeight.w600, Colors.white),
+            );
+      final String trans = _hasTranslation ? _translationOf(line) : '';
+      final bool cjk = _cjk.hasMatch(trans);
+      // 消失照 myMusic：离当前行越远越淡，滚到槽口两端再淡一层，
+      // 所以是「淡出去」而不是到边上一刀切断
+      final double distance = (i - _scroll).abs();
+      final double alpha =
+          _lineAlpha(distance) *
+          _edgeFade(offset + tops[k] + heights[k] / 2, h);
+      if (alpha <= 0.02) {
+        continue;
+      }
+      rows.add(
+        Positioned(
+          top: offset + tops[k],
+          left: 0,
+          right: 0,
+          height: heights[k] + gap,
+          child: Opacity(
+            opacity: alpha,
+            // 译文不能按高度裁：滚动途中展开进度不到 1 时会被切出半截字，
+            // 放大后的卡上特别明显。照 myMusic 的做法——位置固定、只淡，
+            // 让周围行自己往上走
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: bodyH * scaleOf[k],
+                  child: Align(alignment: Alignment.centerLeft, child: main),
+                ),
+                if (trans.isNotEmpty && reveal[k] > 0.02)
+                  Positioned(
+                    top: bodyH * scaleOf[k] + transGap,
+                    left: 0,
+                    right: 0,
+                    child: Opacity(
+                      // 淡得比高度收得快一点：下一行顶上来时译文已经淡没了
+                      opacity: reveal[k] * reveal[k],
+                      child: Text(
+                        trans,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.66),
+                          fontSize:
+                              base * _translationScale * (cjk ? 1.0 : 0.94),
+                          height: _translationLineHeight,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return Stack(children: rows);
+  }
+}
+
+/// 当前行的逐字填色：底下画一遍暗字，上面再画一遍亮字，亮字只露「已经唱到」
+/// 的那一段。
+///
+/// 跟播放详情页 `_KaraokeText` 一个思路，但只处理单行（卡片里歌词不折行）：
+/// 逐字矩形直接从同一份排版里量，宽窄用比例切，字形不会被重排。
+class _WallKaraoke extends StatefulWidget {
+  const _WallKaraoke({
+    required this.text,
+    required this.words,
+    required this.lineEndMs,
+    required this.position,
+    required this.sung,
+    required this.unsung,
+  });
+
+  final String text;
+  final List<lyrics_api.LyricWord> words;
+  final int lineEndMs;
+
+  /// 毫秒，由上层 30 帧推着走
+  final ValueListenable<double> position;
+  final TextStyle sung;
+  final TextStyle unsung;
+
+  @override
+  State<_WallKaraoke> createState() => _WallKaraokeState();
+}
+
+class _WallKaraokeState extends State<_WallKaraoke> {
+  TextPainter? _base;
+  TextPainter? _sung;
+  List<Rect> _rects = const <Rect>[];
+  List<int> _times = const <int>[];
+
+  double _width = -1;
+  String? _text;
+  TextStyle? _sungStyle;
+  TextStyle? _unsungStyle;
+
+  @override
+  void didUpdateWidget(_WallKaraoke oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text || oldWidget.sung != widget.sung) {
+      _width = -1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _base?.dispose();
+    _sung?.dispose();
+    super.dispose();
+  }
+
+  /// 排版并量出每个字的矩形；只在文本 / 样式 / 宽度变了才重排
+  void _layout(double width) {
+    if (_width == width &&
+        _base != null &&
+        _text == widget.text &&
+        _sungStyle == widget.sung &&
+        _unsungStyle == widget.unsung) {
+      return;
+    }
+    _width = width;
+    _text = widget.text;
+    _sungStyle = widget.sung;
+    _unsungStyle = widget.unsung;
+    _base?.dispose();
+    _sung?.dispose();
+    final TextPainter base = _painter(widget.unsung, width);
+    _base = base;
+    _sung = _painter(widget.sung, width);
+    final List<Rect> rects = <Rect>[];
+    int cursor = 0;
+    for (final lyrics_api.LyricWord word in widget.words) {
+      final String text = word.text;
+      if (text.isEmpty) {
+        rects.add(Rect.zero);
+        continue;
+      }
+      final int start = widget.text.indexOf(text, cursor);
+      if (start < 0) {
+        rects.add(Rect.zero);
+        continue;
+      }
+      final int end = start + text.length;
+      final List<TextBox> boxes = base.getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: end),
+      );
+      rects.add(boxes.isEmpty ? Rect.zero : boxes.first.toRect());
+      cursor = end;
+    }
+    _rects = rects;
+    _times = <int>[
+      for (final lyrics_api.LyricWord word in widget.words)
+        word.timeMs.toInt(),
+    ];
+  }
+
+  TextPainter _painter(TextStyle style, double width) => TextPainter(
+    text: TextSpan(text: widget.text, style: style),
+    textDirection: TextDirection.ltr,
+    maxLines: 1,
+    ellipsis: '…',
+  )..layout(maxWidth: width);
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        _layout(constraints.maxWidth);
+        final TextPainter sung = _sung!;
+        return Semantics(
+          label: widget.text,
+          child: ValueListenableBuilder<double>(
+            valueListenable: widget.position,
+            builder: (BuildContext context, double ms, Widget? child) => SizedBox(
+              width: sung.width,
+              height: sung.height,
+              child: CustomPaint(
+                painter: _WallKaraokePainter(
+                  base: _base!,
+                  sung: sung,
+                  rects: _rects,
+                  times: _times,
+                  lineEndMs: widget.lineEndMs,
+                  positionMs: ms,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _WallKaraokePainter extends CustomPainter {
+  const _WallKaraokePainter({
+    required this.base,
+    required this.sung,
+    required this.rects,
+    required this.times,
+    required this.lineEndMs,
+    required this.positionMs,
+  });
+
+  final TextPainter base;
+  final TextPainter sung;
+  final List<Rect> rects;
+  final List<int> times;
+  final int lineEndMs;
+  final double positionMs;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    base.paint(canvas, Offset.zero);
+    final Path path = Path();
+    bool any = false;
+    for (int i = 0; i < rects.length && i < times.length; i++) {
+      final Rect rect = rects[i];
+      if (rect.isEmpty) {
+        continue;
+      }
+      final int begin = times[i];
+      final int end = i + 1 < times.length ? times[i + 1] : lineEndMs;
+      final double ratio = end <= begin
+          ? 1.0
+          : ((positionMs - begin) / (end - begin)).clamp(0.0, 1.0);
+      if (ratio <= 0) {
+        break;
+      }
+      if (ratio >= 1) {
+        path.addRect(rect);
+        any = true;
+        continue;
+      }
+      // 正在唱的这个字：按比例切一刀，填色是真的从左边长出来，不是整字跳
+      path.addRect(
+        Rect.fromLTWH(rect.left, rect.top, rect.width * ratio, rect.height),
+      );
+      any = true;
+      break;
+    }
+    if (!any) {
+      return;
+    }
+    canvas.save();
+    canvas.clipPath(path);
+    sung.paint(canvas, Offset.zero);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_WallKaraokePainter oldDelegate) =>
+      oldDelegate.positionMs != positionMs ||
+      oldDelegate.base != base ||
+      oldDelegate.sung != sung ||
+      oldDelegate.rects != rects;
+}
+
 class _CurrentCard extends StatelessWidget {
   const _CurrentCard({
     required this.data,
     required this.track,
     required this.index,
     this.onCover,
-    required this.lyricAt,
+    required this.lyricsOf,
     required this.onTogglePlay,
     required this.onPrevious,
     required this.onNext,
@@ -2192,7 +2814,7 @@ class _CurrentCard extends StatelessWidget {
   /// 这首在队列里的下标（标签上的序号就是它 +1）
   final int index;
   final ValueChanged<ImageProvider<Object>>? onCover;
-  final String? Function(int positionMs)? lyricAt;
+  final lyrics_api.TrackLyrics? Function()? lyricsOf;
   final Future<void> Function() onTogglePlay;
   final Future<void> Function() onPrevious;
   final Future<void> Function() onNext;
@@ -2236,18 +2858,19 @@ class _CurrentCard extends StatelessWidget {
             ? 22
             : 30;
         final double lyricSize = veryCompact
-            ? 13
-            : compact
             ? 15
-            : 18;
+            : compact
+            ? 18
+            : 22;
+        // 小卡只排两句（本句 + 下一句），正常卡排四句
+        final int lyricRows = veryCompact ? 2 : 4;
         final double controls = veryCompact
             ? 40
             : compact
             ? 48
             : 56;
-        // 有逐字轴就留一块常驻的歌词槽：空的时候排成空盒子，不让行数
-        // 随进度变来变去（每 250ms 抖一次版比不显示更难受）
-        final bool showLyricSlot = lyricAt != null && !veryCompact;
+        // 歌词槽常驻：空的时候排成空盒子，不让行数随进度变来变去（每 250ms
+        // 抖一次版比不显示更难受）。卡小也不收——小卡里这块空地本来就是空着
 
         return Stack(
           fit: StackFit.expand,
@@ -2324,7 +2947,8 @@ class _CurrentCard extends StatelessWidget {
                       ),
                     ],
                   ),
-                  SizedBox(height: compact ? Spacing.sm : Spacing.md),
+                  // 歌曲信息贴着「正在播放」标签往下排，把高度让给歌词
+                  SizedBox(height: Spacing.xxs),
                   Text(
                     track.title,
                     maxLines: veryCompact ? 1 : 2,
@@ -2348,33 +2972,24 @@ class _CurrentCard extends StatelessWidget {
                       ),
                     ),
                   ],
-                  if (showLyricSlot)
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: _live((NowPlayingData now) {
-                          final String? lyric = lyricAt?.call(
-                            (now.position * 1000).round(),
-                          );
-                          if (lyric == null || lyric.trim().isEmpty) {
-                            return const SizedBox.shrink();
-                          }
-                          return Text(
-                            lyric,
-                            maxLines: compact ? 1 : 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.86),
-                              fontSize: lyricSize,
-                              height: 1.35,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          );
-                        }),
-                      ),
-                    )
-                  else
-                    const Spacer(),
+                  Expanded(
+                    child: _live((NowPlayingData now) {
+                      final List<lyrics_api.LyricLine> lines =
+                          lyricsOf?.call()?.lines ??
+                          const <lyrics_api.LyricLine>[];
+                      // 没有时间轴（内嵌歌词常见）就没得滚，宁可不显示
+                      if (lines.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return _WallLyrics(
+                        lines: lines,
+                        positionMs: (now.position * 1000).round(),
+                        playing: now.isPlaying,
+                        rows: lyricRows,
+                        fontSize: lyricSize,
+                      );
+                    }),
+                  ),
                   SizedBox(height: compact ? Spacing.sm : Spacing.md),
                   _live(
                     (NowPlayingData now) => Column(

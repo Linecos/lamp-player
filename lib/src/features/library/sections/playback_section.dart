@@ -662,12 +662,9 @@ extension _PlaybackSection on _LibraryPageState {
               onSeek: (double seconds) => unawaited(_onSeekEnd(seconds)),
               onPlayIndex: _playQueueIndex,
               onOpenNowPlaying: () => unawaited(_openNowPlaying()),
-              lyricAt: (int positionMs) {
-                final lyrics_api.TrackLyrics? lyrics = _lyrics;
-                return lyrics == null
-                    ? null
-                    : desktopLineAt(lyrics, positionMs);
-              },
+              // 整个时间轴给墙：歌词是异步读的，卡片不会为它重建，
+              // 每 250ms 的进度 tick 里现取一次
+              lyricsOf: () => _lyrics,
               windowControls: _windowControls,
             ),
           ),

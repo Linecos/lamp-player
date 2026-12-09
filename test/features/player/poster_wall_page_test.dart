@@ -6,6 +6,7 @@ import 'package:lamp_player/src/app/window_controls.dart';
 import 'package:lamp_player/src/features/player/now_playing_page.dart';
 import 'package:lamp_player/src/features/player/playback_queue.dart';
 import 'package:lamp_player/src/features/player/poster_wall_page.dart';
+import 'package:lamp_player/src/rust/api/lyrics.dart';
 import 'package:lamp_player/src/rust/api/model.dart';
 import 'package:lamp_player/src/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,6 +37,104 @@ class _FakeWindowControls implements WindowControls {
 
   @override
   Future<bool> toggleMaximize() async => false;
+}
+
+/// 一段每分钟一行的假歌词，行文本就是它自己的起点
+TrackLyrics _lyricSheet() => const TrackLyrics(
+  lines: <LyricLine>[
+    LyricLine(
+      timeMs: 0,
+      endMs: 42000,
+      text: '正在唱到第 0 毫秒',
+      words: <LyricWord>[],
+      translation: '',
+    ),
+    LyricLine(
+      timeMs: 42000,
+      endMs: 84000,
+      text: '正在唱到第 42000 毫秒',
+      words: <LyricWord>[],
+      translation: '',
+    ),
+    LyricLine(
+      timeMs: 84000,
+      endMs: 126000,
+      text: '正在唱到第 84000 毫秒',
+      words: <LyricWord>[],
+      translation: '',
+    ),
+  ],
+  plain: '',
+  source: 'sidecar',
+);
+
+/// 只有一行歌词，用来盯「矮窗口里的那一行不溢出」
+TrackLyrics _singleLyricLine() => const TrackLyrics(
+  lines: <LyricLine>[
+    LyricLine(
+      timeMs: 0,
+      endMs: 200000,
+      text: '这一行在矮窗口里应该被收起来',
+      words: <LyricWord>[],
+      translation: '',
+    ),
+  ],
+  plain: '',
+  source: 'sidecar',
+);
+
+/// 带逐字轴 + 译文的歌词，用来盯「切到哪一半、译文放哪」
+TrackLyrics _karaokeSheet() => const TrackLyrics(
+  lines: <LyricLine>[
+    LyricLine(
+      timeMs: 0,
+      endMs: 4000,
+      text: '一二三四',
+      words: <LyricWord>[
+        LyricWord(timeMs: 0, text: '一二'),
+        LyricWord(timeMs: 2000, text: '三四'),
+      ],
+      translation: '罗马音\n第一句译文',
+    ),
+    LyricLine(
+      timeMs: 4000,
+      endMs: 8000,
+      text: '第二句',
+      words: <LyricWord>[],
+      translation: '第二句译文',
+    ),
+    LyricLine(
+      timeMs: 8000,
+      endMs: 12000,
+      text: '第三句',
+      words: <LyricWord>[],
+      translation: '',
+    ),
+  ],
+  plain: '',
+  source: 'sidecar',
+);
+
+/// 找一行歌词：当前行是自绘的逐字层（只在 Semantics 上挂着原文），
+/// 其它行还是普通 Text，所以两种都得认
+Finder _lyric(String text) => find.byWidgetPredicate(
+  (Widget widget) =>
+      (widget is Text && widget.data == text) ||
+      (widget is Semantics && widget.properties.label == text),
+);
+
+/// 当前行的逐字 painter：靠类型名认，验证它拿到了轴和进度
+CustomPainter? _karaokePainter(WidgetTester tester) {
+  for (final CustomPaint paint in tester.widgetList<CustomPaint>(
+    find.byType(CustomPaint),
+  )) {
+    final CustomPainter? painter = paint.painter;
+    if (painter != null &&
+        painter.runtimeType.toString() == '_WallKaraokePainter') {
+      return painter;
+    }
+  }
+  return null;
 }
 
 void main() {
@@ -77,7 +176,7 @@ void main() {
           onSeek: (_) {},
           onPlayIndex: (int index) => played = index,
           onOpenNowPlaying: () => opened += 1,
-          lyricAt: (int positionMs) => '正在唱到第 $positionMs 毫秒',
+          lyricsOf: _lyricSheet,
         ),
       ),
     );
@@ -96,7 +195,7 @@ void main() {
       find.byKey(const ValueKey<String>('poster-open-player')),
       findsOneWidget,
     );
-    expect(find.text('正在唱到第 42000 毫秒'), findsOneWidget);
+    expect(_lyric('正在唱到第 42000 毫秒'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey<String>('poster-play-pause')));
     await tester.pump();
@@ -329,6 +428,181 @@ void main() {
     );
   });
 
+  testWidgets('大卡歌词跟着进度往上滚', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '歌词曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 10,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+          lyricsOf: _lyricSheet,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // 10 秒停在第一行
+    final Finder first = _lyric('正在唱到第 0 毫秒');
+    expect(first, findsOneWidget);
+    final double atStart = tester.getTopLeft(first).dy;
+
+    // 走到第二行：旧行上移，新行接管中间
+    data.value = NowPlayingData(
+      track: tracks[2],
+      isPlaying: true,
+      position: 50,
+      duration: 180,
+      isAvailable: true,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(_lyric('正在唱到第 0 毫秒'), findsOneWidget);
+    expect(
+      tester.getTopLeft(first).dy,
+      lessThan(atStart),
+      reason: '换行时上一行应该往上走，而不是原地换文本',
+    );
+    expect(_lyric('正在唱到第 84000 毫秒'), findsOneWidget);
+  });
+
+  testWidgets('大卡歌词带逐字高亮和译文', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '逐字曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 1,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+          lyricsOf: _karaokeSheet,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(tester.takeException(), isNull);
+    // 译文只挂当前行：第 1 秒时
+    // 当前行是第 0 句，只该露它自己的那段
+    expect(find.text('罗马音'), findsOneWidget);
+    expect(find.text('第一句译文'), findsNothing);
+    expect(find.text('第二句译文'), findsNothing);
+    // 1 秒时第一个片段唱了一半：逐字层得拿着两个字的轴和当前进度
+    // （ticker 第一帧只对时，第二帧才开始走，所以这里再推一帧看它真的在动）
+    await tester.pump(const Duration(milliseconds: 100));
+    final CustomPainter? karaoke = _karaokePainter(tester);
+    expect(karaoke, isNotNull, reason: '当前行应该走自绘的逐字填色');
+    final dynamic painter = karaoke;
+    expect(painter.times as List<int>, <int>[0, 2000]);
+    expect(painter.positionMs as double, greaterThan(1000));
+  });
+
+  testWidgets('最远视角的小卡也照样显示歌词', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    // 0.5× 视角下大卡只有 270 上下：以前这块直接不排歌词，现在得照排
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'flutter.poster_wall_zoom': 0.5,
+    });
+    addTearDown(
+      () => SharedPreferences.setMockInitialValues(<String, Object>{}),
+    );
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '小卡曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 10,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+          lyricsOf: _lyricSheet,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(tester.takeException(), isNull);
+    expect(_lyric('正在唱到第 0 毫秒'), findsOneWidget);
+  });
+
   testWidgets('矮窗口里的正在播放大卡不溢出', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(900, 560);
     tester.view.devicePixelRatio = 1;
@@ -363,7 +637,7 @@ void main() {
           onSeek: (_) {},
           onPlayIndex: (_) {},
           onOpenNowPlaying: () {},
-          lyricAt: (_) => '这一行在矮窗口里应该被收起来',
+          lyricsOf: _singleLyricLine,
         ),
       ),
     );
@@ -376,7 +650,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.text('这一行在矮窗口里应该被收起来'),
+      _lyric('这一行在矮窗口里应该被收起来'),
       findsOneWidget,
       reason: '紧凑版仍保留一行歌词，但不能溢出',
     );
