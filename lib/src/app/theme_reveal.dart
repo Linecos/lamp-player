@@ -34,6 +34,9 @@ import 'package:flutter/rendering.dart';
 ///
 /// 只在 `Brightness` 变化时抓图。强调色变化、以及「强调色跟随封面」每换一首
 /// 歌都换一次主题 —— 那条路径必须保持瞬时切换，否则每次切歌都要抓一张图。
+///
+/// 例外是 [requestFade]：换歌换色那一下由调用方显式申请，只做一次**淡出**，
+/// 不扩散也不抓图以外的额外开销（见 [ThemeFadePainter]）。
 class ThemeReveal extends StatefulWidget {
   const ThemeReveal({super.key, required this.child});
 
@@ -44,11 +47,33 @@ class ThemeReveal extends StatefulWidget {
   /// 但再长用户就要等它了。
   static const Duration duration = Duration(milliseconds: 400);
 
+  /// 换色淡出的时长。
+  ///
+  /// 比扩散短：换色只是相邻两个色相之间的位移，铺得太慢会像界面在「呼吸」；
+  /// 200ms 上下刚好把「啪一下跳过去」抹平。
+  static const Duration fadeDuration = Duration(milliseconds: 220);
+
   /// 抓图精度上限。超过 1.5 之后肉眼分不出，内存却按平方涨。
   static const double maxCapturePixelRatio = 1.5;
 
   /// 遮盖层的 key，测试与目检用
   static const ValueKey<String> overlayKey = ValueKey<String>('theme-reveal');
+
+  /// 换色淡出层的 key，测试用
+  static const ValueKey<String> fadeKey = ValueKey<String>('theme-fade');
+
+  /// 申请下一次配色变化时做淡出。
+  ///
+  /// 只在「强调色跟随封面」换歌那一下用：那一刻新配色是整树重建一下到位，
+  /// 先前是硬切 —— 换歌动画走完之后屏幕上所有主色同时跳一格，看着很割裂。
+  ///
+  /// 调用方是 [ThemeController.updateCoverSeed]（在 `notifyListeners` 之前），
+  /// 所以下一次 `didChangeDependencies` 抓到的仍是旧配色的那一帧。
+  static void requestFade() {
+    _fadePending = true;
+  }
+
+  static bool _fadePending = false;
 
   /// 是否正有一圈在扩。
   ///
@@ -64,7 +89,7 @@ class ThemeReveal extends StatefulWidget {
 }
 
 class _ThemeRevealState extends State<ThemeReveal>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   /// 包住整个窗口内容，用来抓切换前那一帧
   final GlobalKey _contentKey = GlobalKey();
 
@@ -75,6 +100,14 @@ class _ThemeRevealState extends State<ThemeReveal>
 
   /// 圆外要画的旧画面；为空表示当前没在做揭示
   ui.Image? _snapshot;
+
+  /// 换色时压在上面、逐渐淡出的旧画面
+  ui.Image? _fadeImage;
+
+  late final AnimationController _fadeController = AnimationController(
+    vsync: this,
+    duration: ThemeReveal.fadeDuration,
+  )..addStatusListener(_onFadeStatus);
 
   /// 抓 [_snapshot] 时用的像素比，绘制时要按它缩回去
   double _snapshotRatio = 1;
@@ -94,9 +127,25 @@ class _ThemeRevealState extends State<ThemeReveal>
     final Brightness next = Theme.of(context).brightness;
     final Brightness? previous = _brightness;
     _brightness = next;
-    // 首帧没有「上一张」可画；强调色变化明暗没变，也不需要
-    if (previous == null || previous == next) {
+    // 调用方申请过一次换色淡出：不管这次是不是明暗切换，先把这个标记取走
+    final bool fadePending = ThemeReveal._fadePending;
+    ThemeReveal._fadePending = false;
+    // 首帧没有「上一张」可画；强调色变化明暗没变，也不需要扩散
+    if (previous == null) {
       return;
+    }
+    if (previous == next) {
+      if (fadePending) {
+        _startFade();
+      }
+      return;
+    }
+    // 扩散与淡出不同时来：正在淡出就先收掉，这一帧直接是最终主题
+    final ui.Image? fading = _fadeImage;
+    if (fading != null) {
+      _fadeController.stop();
+      setState(() => _fadeImage = null);
+      _disposeAfterFrame(fading);
     }
     // 上一段还没走完又切了（系统跟着明暗变化，用户在 400ms 内的连点已被
     // [ThemeReveal.isRevealing] 挡在 setMode 门口）：直接把旧画面收掉，
@@ -123,6 +172,32 @@ class _ThemeRevealState extends State<ThemeReveal>
     if (stale != null) {
       _disposeAfterFrame(stale);
     }
+  }
+
+  /// 抓当前画面，作为接下来那 220ms 里逐渐淡出的旧配色。
+  void _startFade() {
+    final ui.Image? image = _capture();
+    if (image == null) {
+      return;
+    }
+    final ui.Image? stale = _fadeImage;
+    setState(() => _fadeImage = image);
+    _fadeController.forward(from: 0);
+    if (stale != null) {
+      _disposeAfterFrame(stale);
+    }
+  }
+
+  void _onFadeStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed) {
+      return;
+    }
+    final ui.Image? image = _fadeImage;
+    if (image == null) {
+      return;
+    }
+    setState(() => _fadeImage = null);
+    _disposeAfterFrame(image);
   }
 
   /// 抓当前画面；渲染对象还没画过或抓图失败时返回 null。
@@ -171,15 +246,20 @@ class _ThemeRevealState extends State<ThemeReveal>
   void dispose() {
     // 组件被拆掉时这一圈也就没了，别把「正在揭示」留给下一个实例
     ThemeReveal._revealing = false;
+    ThemeReveal._fadePending = false;
     _controller.dispose();
+    _fadeController.dispose();
     _snapshot?.dispose();
     _snapshot = null;
+    _fadeImage?.dispose();
+    _fadeImage = null;
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final ui.Image? snapshot = _snapshot;
+    final ui.Image? fadeImage = _fadeImage;
     return Listener(
       // 只记录位置，不拦截事件（deferToChild），点击照旧落到原来的控件上
       onPointerDown: (PointerDownEvent event) =>
@@ -191,6 +271,18 @@ class _ThemeRevealState extends State<ThemeReveal>
         textDirection: TextDirection.ltr,
         children: <Widget>[
           RepaintBoundary(key: _contentKey, child: widget.child),
+          if (fadeImage != null)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  key: ThemeReveal.fadeKey,
+                  painter: ThemeFadePainter(
+                    image: fadeImage,
+                    progress: _fadeController,
+                  ),
+                ),
+              ),
+            ),
           if (snapshot != null)
             Positioned.fill(
               child: IgnorePointer(
@@ -209,6 +301,58 @@ class _ThemeRevealState extends State<ThemeReveal>
       ),
     );
   }
+}
+
+/// 换色时把旧配色那一帧整窗淡出的绘制器。
+///
+/// 新配色在同一帧就生效了（和扩散一样：只有视觉上是渐变的），这层旧画面
+/// 压在它上面逐渐透明。每帧一次 `drawImageRect` + 一个 alpha，不重建任何
+/// widget，也不用 `saveLayer` —— 渐变靠 `dstIn` 色滤把图自身的 alpha 乘下去。
+class ThemeFadePainter extends CustomPainter {
+  ThemeFadePainter({
+    required this.image,
+    required Animation<double> progress,
+  }) : _progress = progress,
+       super(repaint: progress);
+
+  /// 换色前那一帧
+  final ui.Image image;
+
+  final Animation<double> _progress;
+
+  /// 淡出进度（0 → 1）
+  Animation<double> get progress => _progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) {
+      return;
+    }
+    // 前段快、后段收：色相位移最明显的就是刚换的几十毫秒，拖平了会像「褪色」
+    final double t = Curves.easeOutCubic.transform(
+      _progress.value.clamp(0.0, 1.0),
+    );
+    final double alpha = 1 - t;
+    if (alpha <= 0) {
+      return;
+    }
+    final Paint paint = Paint()
+      ..filterQuality = FilterQuality.low
+      ..colorFilter = ColorFilter.mode(
+        Color.fromRGBO(0, 0, 0, alpha),
+        BlendMode.dstIn,
+      );
+    canvas.drawImageRect(
+      image,
+      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+      Offset.zero & size,
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(ThemeFadePainter oldDelegate) =>
+      oldDelegate.image != image;
 }
 
 /// 圆外画旧画面、圆内留空的绘制器。

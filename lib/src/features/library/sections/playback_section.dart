@@ -228,7 +228,8 @@ extension _PlaybackSection on _LibraryPageState {
       return;
     }
     if (theme.coverSeed != next) {
-      theme.updateCoverSeed(next);
+      // 墙已经静止，这一下换色用一层淡出接上去，主色不会整屏「啪」地跳一格
+      theme.updateCoverSeed(next, fade: true);
     }
     // 还在连点：下一个颜色再隔一个窗口落地
     if (_pendingCoverSeed != null) {

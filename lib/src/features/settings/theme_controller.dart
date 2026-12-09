@@ -244,13 +244,18 @@ class ThemeController extends ChangeNotifier {
   ///
   /// `null` 只被当作「这次不算」，不会清掉上一个色：否则每遇到一张黑白封面，
   /// 界面就跳回默认色，下一首又跳回去，比不跟随还乱。
-  void updateCoverSeed(Color? color) {
+  void updateCoverSeed(Color? color, {bool fade = false}) {
     if (_disposed || color == null || color == _coverSeed) {
       return;
     }
     _coverSeed = color;
     // 没在跟随时界面不变，不必通知（取色本身还是会缓存下来，切过去立刻就位）
     if (_followCover) {
+      // 换色是整树重建、一帧到位，屏幕上的主色会同时跳一格；跟着动画走完
+      // 再换时（见 `_requestCoverSeed`）用一次淡出接上去
+      if (fade) {
+        ThemeReveal.requestFade();
+      }
       notifyListeners();
     }
     _pendingCoverSeedRaw = color.toARGB32().toString();

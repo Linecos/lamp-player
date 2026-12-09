@@ -31,6 +31,10 @@ ThemeRevealPainter painterOf(WidgetTester tester) =>
     tester.widget<CustomPaint>(find.byKey(ThemeReveal.overlayKey)).painter!
         as ThemeRevealPainter;
 
+ThemeFadePainter fadePainterOf(WidgetTester tester) =>
+    tester.widget<CustomPaint>(find.byKey(ThemeReveal.fadeKey)).painter!
+        as ThemeFadePainter;
+
 void main() {
   testWidgets('切深浅色时从圆里露出新主题，铺满后移除', (WidgetTester tester) async {
     final ThemeController controller = ThemeController(
@@ -112,6 +116,78 @@ void main() {
     );
   });
 
+  testWidgets('换歌换色带一层淡出：新配色同帧生效，旧画面淡完就撤', (
+    WidgetTester tester,
+  ) async {
+    final ThemeController controller = ThemeController(
+      initialMode: ThemeMode.light,
+    );
+    addTearDown(controller.dispose);
+    await pumpShell(tester, controller);
+    unawaited(controller.setFollowCover(true));
+    await tester.pumpAndSettle();
+
+    const Color seed = Color(0xFF4CAF50);
+    controller.updateCoverSeed(seed, fade: true);
+    await tester.pump();
+
+    expect(find.byKey(ThemeReveal.fadeKey), findsOneWidget);
+    expect(find.byKey(ThemeReveal.overlayKey), findsNothing, reason: '换色不扩散');
+    expect(
+      Theme.of(tester.element(find.text('内容'))).colorScheme.primary,
+      AppTheme.light(seed).colorScheme.primary,
+      reason: '配色同一帧就换好，淡出只是盖在上面的旧画面',
+    );
+    expect(fadePainterOf(tester).progress.value, 0.0);
+
+    await tester.pump(const Duration(milliseconds: 110));
+    final double mid = fadePainterOf(tester).progress.value;
+    expect(mid, greaterThan(0.0));
+    expect(mid, lessThan(1.0));
+
+    await tester.pumpAndSettle();
+    expect(find.byKey(ThemeReveal.fadeKey), findsNothing, reason: '淡完要撤掉');
+  });
+
+  testWidgets('淡出途中切深浅色：淡出让位给扩散', (WidgetTester tester) async {
+    final ThemeController controller = ThemeController(
+      initialMode: ThemeMode.light,
+    );
+    addTearDown(controller.dispose);
+    await pumpShell(tester, controller);
+    unawaited(controller.setFollowCover(true));
+    await tester.pumpAndSettle();
+
+    controller.updateCoverSeed(const Color(0xFF2196F3), fade: true);
+    await tester.pump();
+    expect(find.byKey(ThemeReveal.fadeKey), findsOneWidget);
+
+    unawaited(controller.setMode(ThemeMode.dark));
+    await tester.pump();
+
+    expect(find.byKey(ThemeReveal.fadeKey), findsNothing, reason: '两套过场不同时来');
+    expect(find.byKey(ThemeReveal.overlayKey), findsOneWidget);
+  });
+
+  testWidgets('没有申请就不淡出（设置里换强调色照旧瞬时）', (WidgetTester tester) async {
+    final ThemeController controller = ThemeController(
+      initialMode: ThemeMode.light,
+    );
+    addTearDown(controller.dispose);
+    await pumpShell(tester, controller);
+    unawaited(controller.setFollowCover(true));
+    await tester.pumpAndSettle();
+
+    controller.updateCoverSeed(const Color(0xFFE91E63));
+    await tester.pump();
+
+    expect(find.byKey(ThemeReveal.fadeKey), findsNothing);
+    expect(
+      Theme.of(tester.element(find.text('内容'))).colorScheme.primary,
+      AppTheme.light(const Color(0xFFE91E63)).colorScheme.primary,
+    );
+  });
+
   testWidgets('扩散途中再切一次：这一下丢掉，圆不能被剪断', (WidgetTester tester) async {
     final ThemeController controller = ThemeController(
       initialMode: ThemeMode.light,
@@ -157,3 +233,4 @@ void main() {
     expect(find.byKey(ThemeReveal.overlayKey), findsOneWidget);
   });
 }
+
