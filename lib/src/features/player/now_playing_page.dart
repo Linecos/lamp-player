@@ -82,6 +82,9 @@ typedef LyricsLoader = Future<lyrics_api.TrackLyrics> Function(String path);
 ///
 /// 封面 Hero 的飞行两端也按它修正（见 build 里的 `createRectTween`）：
 /// Hero 量到的是未缩放的框，不修正的话暂停态开关页面会"大一圈再缩回去"。
+///
+/// 常态（播放中）的边长取「静息尺寸 / 这个比例」，所以暂停缩回去正好是
+/// 静息尺寸——1.0 那一档看着不显小，播放中还能再大一圈。
 const double pausedCoverScale = 0.9;
 
 /// 正在播放页：大封面 + 曲目信息 + 同步歌词。
@@ -282,7 +285,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   /// 间距改大之后，封面愿意额外下沉的量（占封面高度的比例）。
   ///
   /// 信息块往上、封面往下一点，两者之间的空白才不会全靠压封面换来
-  static const double _coverSinkRatio = 0.028;
+  static const double _coverSinkRatio = 0.05;
 
   /// 信息块挪到封面上方后整列上提的量：不提的话封面会整体矮下去一整块，
   /// 视觉重心掉到窗口中部；提一半刚好回到原来的位置感
@@ -293,6 +296,9 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
 
   /// 封面最小边长：再矮的窗口也不缩到看不清楚
   static const double _minCoverSize = 200;
+
+  /// 静息封面（暂停态看到的大小）的边长上限：再大的窗口也不让它一直长
+  static const double _maxCoverSize = 440;
 
   /// 频谱丝带：贴底 [_spectrumBottom]、高 [_spectrumHeight]。
   /// 歌词的底部淡出要盖过这条丝带，两处数值必须同源。
@@ -992,9 +998,14 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
             (contentWidth * 0.35).clamp(380.0, 560.0) - _coverShadowPad;
         final double heightBudget =
             areaHeight + _headerHeight - _infoReserve - coverInset;
-        final double coverSize = math
+        // 静息尺寸 = 暂停态看到的大小（也是这次改动前「播放中」的大小）
+        final double idleSize = math
             .min(widthBudget, heightBudget)
-            .clamp(_minCoverSize, 440.0);
+            .clamp(_minCoverSize, _maxCoverSize);
+        // 常态（播放中）再放大 1 / pausedCoverScale：暂停缩回去正好落在静息
+        // 尺寸上，两档都不会显小。装不下时由下面的 `Flexible` 自己收，
+        // 跟原来一样（矮到极致的窗口宁可让位也不溢出）
+        final double coverSize = idleSize / pausedCoverScale;
         // 左栏宽度跟着封面走，封面在栏内水平居中（左右各留半个阴影余量）
         final double laneWidth = coverSize + _coverShadowPad;
         // 多出来的量左右各让一半：内容块整体内缩，封面左边距正好等于 coverInset
@@ -1002,9 +1013,11 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
         // `_body` 从 header 下方开始，换算成窗口坐标要减掉 header 的高度，
         // 否则封面看起来离顶还是比离左更远一截；信息块占了封面上面一截，
         // 再把整列上提 [_infoBlockLift]
-        // 信息块与封面的距离按封面高度算（1/7），比原来的「16 × 缩放」大一截
+        // 信息块与封面的距离按封面高度算（1/7），比原来的「16 × 缩放」大一截；
+        // 封面放大之后这一截跟着长，正好是「稍微拉开一点」
         final double infoGap = coverSize / _infoGapDivisor;
-        final double infoScale = (coverSize / _infoFontReferenceCover).clamp(
+        // 字号仍按静息尺寸取：封面长大时不跟着放大，否则整列会一起变重
+        final double infoScale = (idleSize / _infoFontReferenceCover).clamp(
           _infoFontMinScale,
           _infoFontMaxScale,
         );
@@ -1202,12 +1215,16 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     // 字号跟着封面走：窗口放大时封面会长，标题若还是主题原字号，看着就像
     // 缩在角落里；反过来小窗口里文字相对封面又嫌太大。
     //
+    // 参照的是「静息尺寸」（封面框 × 暂停比例），不是播放中那个放大后的框：
+    // 常态放大只是为了封面本身更撑得住画面，字号不跟着涨。
+    //
     // 用 `textScaler` 缩放整块，而不是逐个 `Text` 乘系数：以后往这块里
     // 再加一行也不必记得一起改。系统无障碍缩放照旧乘上去，不覆盖用户设置。
-    final double scale = (coverSize / _infoFontReferenceCover).clamp(
-      _infoFontMinScale,
-      _infoFontMaxScale,
-    );
+    final double scale =
+        (coverSize * pausedCoverScale / _infoFontReferenceCover).clamp(
+          _infoFontMinScale,
+          _infoFontMaxScale,
+        );
     final TextScaler textScaler = TextScaler.linear(
       MediaQuery.textScalerOf(context).scale(1) * scale,
     );

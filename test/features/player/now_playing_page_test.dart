@@ -1337,13 +1337,14 @@ void main() {
 
     expect(tester.takeException(), isNull);
     final double at1280 = tester.getSize(find.byType(AlbumCover).first).width;
-    expect(at1280, closeTo(341, 8), reason: '默认窗口与原来的 336 基本一致');
+    // 播放中的框是「静息尺寸 / pausedCoverScale」：暂停缩回去正好是原来那个 341
+    expect(at1280, closeTo(341 / pausedCoverScale, 10), reason: '常态比原来大一圈');
 
     // 全屏 / 大窗口：封面跟着变大，但整块内容限宽，封面不能被无限放大
     await _pump(tester, data: _data(), size: const Size(1920, 1080));
     final double at1920 = tester.getSize(find.byType(AlbumCover).first).width;
     expect(at1920, greaterThan(at1280), reason: '窗口变大封面要跟上');
-    expect(at1920, lessThanOrEqualTo(480), reason: '留出歌词与阴影的空间');
+    expect(at1920, lessThanOrEqualTo(490), reason: '留出歌词与阴影的空间');
   });
 
   testWidgets('封面挂着 Hero，与播放条配对飞入 / 飞出', (WidgetTester tester) async {
