@@ -130,6 +130,13 @@ class _PosterWallPageState extends State<PosterWallPage>
   late final AnimationController _entrance;
   Timer? _openMemTimer;
 
+  /// 窗口尺寸变化的防抖：攒到停手再重铺一次。
+  Timer? _layoutTimer;
+  Size? _pendingLayout;
+
+  /// 放大卡当前是不是还在视口里：不在就停掉歌词的逐字 ticker。
+  bool _grownOnScreen = true;
+
   /// 墙里实际用过的封面解码档；卸载时逐个 evict，别把 40MB 缓存额度留在墙上。
   final Set<ImageProvider<Object>> _coverProviders = <ImageProvider<Object>>{};
 
@@ -330,6 +337,8 @@ class _PosterWallPageState extends State<PosterWallPage>
       unawaited(provider.evict());
     }
     _coverProviders.clear();
+    _layoutTimer?.cancel();
+    _pendingLayout = null;
     _cameraPos.dispose();
     _hoverNotifier.dispose();
     _outgoingMove.dispose();
@@ -451,6 +460,7 @@ class _PosterWallPageState extends State<PosterWallPage>
     final PosterWallScene? scene = _scene;
     final PosterWallSlot? grown = scene?.grown;
     final List<Track> tracks = widget.queue.tracks;
+    final PosterWallViewport? viewport = _viewport;
     if (!mounted || scene == null || grown == null || tracks.isEmpty) {
       return;
     }
@@ -459,21 +469,49 @@ class _PosterWallPageState extends State<PosterWallPage>
       _scheduleCoverPrecache();
       return;
     }
-    final double side = scene.tileAt(grown).rect.width;
     final double dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
-    if (_precachedCovers.length > 64) {
+    if (_precachedCovers.length > 160) {
       _precachedCovers.clear();
     }
-    // 只预取「下一首」（切歌跟随的下一个目标），别的邻居没人会在大卡上用。
-    final int index = _currentIndex + 1;
-    if (index < 0 || index >= tracks.length) {
+
+    // 1) 下一首的大卡档：切歌跟随时直接命中，不用冷解一张 640。
+    final int next = _currentIndex + 1;
+    if (next >= 0 && next < tracks.length) {
+      _precacheOne(tracks[next].coverPath, scene.tileAt(grown).rect.width, dpr);
+    }
+
+    // 2) 视口外两圈的小格档：拖动幅度大一点、新块刚进画面时就有图可画，
+    //    不会先闪一帧占位。小格档位只有 128 上下，几十张也就几百 KB。
+    final Size size = viewport?.size ?? Size.zero;
+    if (size.isEmpty) {
       return;
     }
-    final String? cover = tracks[index].coverPath;
+    final double pitch = scene.metrics.pitch;
+    final List<PosterWallTile> nearby = scene.visibleTiles(
+      _camera.position - Offset(pitch * 2, pitch * 2),
+      Size(size.width + pitch * 4, size.height + pitch * 4),
+    );
+    final double side = pitch * 3;
+    final Set<int> seen = <int>{};
+    for (final PosterWallTile tile in nearby) {
+      if (tile.grown || tile.song < 0 || tile.song >= tracks.length) {
+        continue;
+      }
+      if (!seen.add(tile.song)) {
+        continue;
+      }
+      _precacheOne(tracks[tile.song].coverPath, side, dpr);
+      if (seen.length >= 40) {
+        break;
+      }
+    }
+  }
+
+  void _precacheOne(String? cover, double side, double dpr) {
     if (cover == null || cover.isEmpty) {
       return;
     }
-    final String key = '$index|${coverDecodeWidth(side, dpr)}|$cover';
+    final String key = '${coverDecodeWidth(side, dpr)}|$cover';
     if (!_precachedCovers.add(key)) {
       return;
     }
@@ -509,6 +547,26 @@ class _PosterWallPageState extends State<PosterWallPage>
   void _publishCamera() {
     _cameraPos.set(_camera.position);
     _syncTiles();
+    _updateGrownOnScreen();
+  }
+
+  bool _computeGrownOnScreen() {
+    final PosterWallScene? scene = _scene;
+    final PosterWallViewport? viewport = _viewport;
+    final PosterWallSlot? grown = scene?.grown;
+    if (scene == null || viewport == null || grown == null) {
+      return false;
+    }
+    final Rect screen = scene.tileAt(grown).rect.shift(-_camera.position);
+    return screen.overlaps(Offset.zero & viewport.size);
+  }
+
+  void _updateGrownOnScreen() {
+    final bool next = _computeGrownOnScreen();
+    if (next == _grownOnScreen) {
+      return;
+    }
+    setState(() => _grownOnScreen = next);
   }
 
   /// 镜头动起来时才跑帧循环；停稳就停 Ticker，不让墙静止时还占着 vsync。
@@ -652,6 +710,10 @@ class _PosterWallPageState extends State<PosterWallPage>
     _scheduleCoverPrecache();
   }
 
+  /// 布局入口：尺寸或队列变了才重建场景。
+  ///
+  /// 拖窗口边缘时尺寸每帧都在变，按帧重建等于整墙连续重铺（每次都要重算
+  /// 60 多格的版式）。这里攒 80ms 再应用一次，拖动期间先用旧版式顶着。
   void _ensureLayout(Size size) {
     final PosterWallMetrics metrics = PosterWallMetrics.forSize(
       size,
@@ -660,8 +722,38 @@ class _PosterWallPageState extends State<PosterWallPage>
     final PosterWallViewport viewport = PosterWallViewport(size: size);
     final bool queueChanged = _scene?.songCount != widget.queue.length;
     if (metrics == _metrics && viewport == _viewport && !queueChanged) {
+      _layoutTimer?.cancel();
+      _pendingLayout = null;
       return;
     }
+    if (!_initialized) {
+      _applyLayout(size);
+      return;
+    }
+    _pendingLayout = size;
+    _layoutTimer?.cancel();
+    _layoutTimer = Timer(const Duration(milliseconds: 80), () {
+      if (!mounted) {
+        return;
+      }
+      final Size? pending = _pendingLayout;
+      if (pending == null) {
+        return;
+      }
+      _applyLayout(pending);
+      setState(() {});
+    });
+  }
+
+  /// 真正把新尺寸铺开：格距、视口、场景，以及镜头锚点。
+  void _applyLayout(Size size) {
+    _layoutTimer?.cancel();
+    _pendingLayout = null;
+    final PosterWallMetrics metrics = PosterWallMetrics.forSize(
+      size,
+      zoom: _zoom,
+    );
+    final PosterWallViewport viewport = PosterWallViewport(size: size);
     final PosterWallMetrics? oldMetrics = _metrics;
     final Offset oldCamera = _camera.position;
     final PosterWallViewport? oldViewport = _viewport;
@@ -697,6 +789,8 @@ class _PosterWallPageState extends State<PosterWallPage>
       _camera.snapTo(oldCamera + oldCenter - newCenter);
       _publishCamera();
     }
+    // 视口变了，大卡可能被挤出 / 拉回画面：直接赋值，调用方会 setState。
+    _grownOnScreen = _computeGrownOnScreen();
   }
 
   /// 屏幕点落在哪一格（世界坐标反查）；落在大卡上返回 null。
@@ -1570,27 +1664,14 @@ class _PosterWallPageState extends State<PosterWallPage>
                                 ),
                               if (!empty)
                                 const IgnorePointer(
-                                  key: ValueKey<String>('poster-wall-dim'),
-                                  child: ColoredBox(color: Color(0x52000000)),
-                                ),
-                              if (!empty)
-                                IgnorePointer(
-                                  key: const ValueKey<String>(
-                                    'poster-wall-vignette',
-                                  ),
-                                  child: DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      gradient: RadialGradient(
-                                        center: Alignment.center,
-                                        radius: 0.95,
-                                        colors: <Color>[
-                                          Colors.transparent,
-                                          Color(0x8C000000),
-                                        ],
-                                        stops: <double>[0.42, 1],
-                                      ),
+                                  key: ValueKey<String>('poster-wall-vignette'),
+                                  // 压暗和暗角合成一张静态图：两个全屏图层
+                                  // 每帧各合成一次，墙动的时候纯属浪费。
+                                  child: RepaintBoundary(
+                                    child: CustomPaint(
+                                      painter: _WallScrimPainter(),
+                                      child: SizedBox.expand(),
                                     ),
-                                    child: const SizedBox.expand(),
                                   ),
                                 ),
                               if (!empty)
@@ -1758,6 +1839,7 @@ class _PosterWallPageState extends State<PosterWallPage>
                                     lyricsOf: widget.lyricsOf,
                                     lyricFontFamily: widget.lyricFontFamily,
                                     showTranslation: _showTranslation,
+                                    lyricsActive: _grownOnScreen,
                                     onTogglePlay: widget.onTogglePlay,
                                     onPrevious: widget.onPrevious,
                                     onNext: widget.onNext,
@@ -2532,34 +2614,42 @@ class _CoverFill extends StatelessWidget {
   /// 换歌时旧封面先留着，等新图解码好再淡入（只有大卡用）。
   final bool animateOnChange;
 
+  /// 「没有封面 / 还没解出来」时垫在底下的色块：按标题算一个色相。
+  ///
+  /// 关键作用是拖动时新进入视口的格子先看到同色调的一块，再接真封面；
+  /// 否则会先闪一帧默认的深色音符底，整面墙都在「加载」。
+  Widget _placeholder(BuildContext context, double side) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final int seed = label.hashCode;
+    final HSLColor base = HSLColor.fromAHSL(
+      1,
+      (seed.abs() % 360).toDouble(),
+      0.42,
+      0.32,
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[base.toColor(), base.withLightness(0.16).toColor()],
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          Icons.music_note,
+          size: (side * 0.28).clamp(16.0, 52.0),
+          color: scheme.onPrimary.withValues(alpha: 0.42),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final ColorScheme scheme = Theme.of(context).colorScheme;
     final String? cover = path;
     if (cover == null || cover.isEmpty) {
-      final int seed = label.hashCode;
-      final HSLColor base = HSLColor.fromAHSL(
-        1,
-        (seed.abs() % 360).toDouble(),
-        0.42,
-        0.32,
-      );
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: <Color>[base.toColor(), base.withLightness(0.16).toColor()],
-          ),
-        ),
-        child: Center(
-          child: Icon(
-            Icons.music_note,
-            size: 52,
-            color: scheme.onPrimary.withValues(alpha: 0.42),
-          ),
-        ),
-      );
+      return _placeholder(context, 96);
     }
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
@@ -2593,6 +2683,8 @@ class _CoverFill extends StatelessWidget {
             evictOnDispose: false,
             animateOnChange: fade,
             onProvider: onProvider,
+            fallback: _placeholder(context, side),
+            fadeInOnLoad: !animateOnChange,
           ),
         );
       },
@@ -2625,6 +2717,7 @@ class _GrownPosterCard extends StatelessWidget {
     required this.onOpenNowPlaying,
     this.lyricFontFamily,
     this.showTranslation = true,
+    this.lyricsActive = true,
     this.onCover,
   });
 
@@ -2636,6 +2729,9 @@ class _GrownPosterCard extends StatelessWidget {
   final lyrics_api.TrackLyrics? Function()? lyricsOf;
   final String? lyricFontFamily;
   final bool showTranslation;
+
+  /// 放大卡还在视口里：不在就停掉逐字 ticker。
+  final bool lyricsActive;
   final Future<void> Function() onTogglePlay;
   final Future<void> Function() onPrevious;
   final Future<void> Function() onNext;
@@ -2670,6 +2766,7 @@ class _GrownPosterCard extends StatelessWidget {
       lyricsOf: lyricsOf,
       lyricFontFamily: lyricFontFamily,
       showTranslation: showTranslation,
+      lyricsActive: lyricsActive,
       onTogglePlay: onTogglePlay,
       onPrevious: onPrevious,
       onNext: onNext,
@@ -2695,6 +2792,7 @@ class _WallLyrics extends StatefulWidget {
     required this.fontSize,
     this.fontFamily,
     this.showTranslation = true,
+    this.active = true,
   });
 
   final List<lyrics_api.LyricLine> lines;
@@ -2710,6 +2808,9 @@ class _WallLyrics extends StatefulWidget {
 
   /// 设置里的「显示歌词翻译」；关掉时排版也不给译文留高度。
   final bool showTranslation;
+
+  /// 放大卡还在视口里：false 时把逐字 ticker 停掉（30 帧的活不白烧）。
+  final bool active;
 
   @override
   State<_WallLyrics> createState() => _WallLyricsState();
@@ -2824,7 +2925,7 @@ class _WallLyricsState extends State<_WallLyrics>
     _fillAnchorElapsed = _fillElapsed;
     _fillReportedMs = widget.positionMs;
     _fillMs.value = widget.positionMs.toDouble();
-    if (widget.playing) {
+    if (widget.playing && widget.active) {
       if (!_fillTicker.isTicking) {
         _fillTicker.start();
       }
@@ -2849,7 +2950,8 @@ class _WallLyricsState extends State<_WallLyrics>
   void didUpdateWidget(_WallLyrics oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.positionMs != widget.positionMs ||
-        oldWidget.playing != widget.playing) {
+        oldWidget.playing != widget.playing ||
+        oldWidget.active != widget.active) {
       _syncFill();
     }
     // 换歌是整份时间轴换掉：换一套行、直接落位，别从上一首的行号滑过来
@@ -3318,6 +3420,7 @@ class _CurrentCard extends StatelessWidget {
     required this.lyricsOf,
     this.lyricFontFamily,
     this.showTranslation = true,
+    this.lyricsActive = true,
     required this.onTogglePlay,
     required this.onPrevious,
     required this.onNext,
@@ -3334,6 +3437,7 @@ class _CurrentCard extends StatelessWidget {
   final lyrics_api.TrackLyrics? Function()? lyricsOf;
   final String? lyricFontFamily;
   final bool showTranslation;
+  final bool lyricsActive;
   final Future<void> Function() onTogglePlay;
   final Future<void> Function() onPrevious;
   final Future<void> Function() onNext;
@@ -3489,6 +3593,7 @@ class _CurrentCard extends StatelessWidget {
                         fontSize: lyricSize,
                         fontFamily: lyricFontFamily,
                         showTranslation: showTranslation,
+                        active: lyricsActive,
                       );
                     }),
                   ),
@@ -3894,6 +3999,28 @@ class _CardBadge extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 墙面压暗 + 边缘暗角：一次画完，再包一层 `RepaintBoundary` 缓存住。
+class _WallScrimPainter extends CustomPainter {
+  const _WallScrimPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Rect rect = Offset.zero & size;
+    canvas.drawRect(rect, Paint()..color = const Color(0x52000000));
+    final Paint vignette = Paint()
+      ..shader = const RadialGradient(
+        center: Alignment.center,
+        radius: 0.95,
+        colors: <Color>[Colors.transparent, Color(0x8C000000)],
+        stops: <double>[0.42, 1],
+      ).createShader(rect);
+    canvas.drawRect(rect, vignette);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 /// 墙面底色：主题色的两团椭圆光晕（右下 secondaryContainer、左上 primary）。

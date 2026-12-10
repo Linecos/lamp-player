@@ -95,6 +95,8 @@ class AlbumCover extends StatefulWidget {
     this.decodeScale = 1,
     this.evictOnDispose,
     this.onProvider,
+    this.fallback,
+    this.fadeInOnLoad = false,
   });
 
   /// 封面缓存文件路径；空字符串或 `null` 表示没有封面。
@@ -117,6 +119,15 @@ class AlbumCover extends StatefulWidget {
   /// 新封面淡入时的起始缩放：1.0 表示不做缩放动画。幅度大了像「弹出来」，
   /// 1.05~1.08 左右是「浮上来落定」
   final double transitionScale;
+
+  /// 还没解出来时画什么；为空时用默认的「深色底 + 音符 / 均衡器」。
+  ///
+  /// 海报墙会传一张按标题算出来的渐变，拖动时新出现的格子先看到同色调的色块，
+  /// 再接真封面，不会有一块明显的「未加载」。
+  final Widget? fallback;
+
+  /// 解码出第一帧时淡入（只在墙里开：列表滚动时一路淡入反而更花）。
+  final bool fadeInOnLoad;
 
   /// 解码宽度相对显示尺寸的缩放（0.3~1，见 [_AlbumCoverState._decodeWidthFor]）。
   ///
@@ -434,7 +445,8 @@ class _AlbumCoverState extends State<AlbumCover>
               size: widget.size,
               evictOnDispose: widget.evictOnDispose,
               onProvider: widget.onProvider,
-              fallback: _fallback(context),
+              fallback: widget.fallback ?? _fallback(context),
+              fadeInOnLoad: widget.fadeInOnLoad,
             ),
     );
   }
@@ -472,6 +484,7 @@ class _CoverImage extends StatefulWidget {
     required this.cacheWidth,
     required this.size,
     required this.fallback,
+    this.fadeInOnLoad = false,
     this.evictOnDispose,
     this.onProvider,
   });
@@ -488,6 +501,9 @@ class _CoverImage extends StatefulWidget {
   final ValueChanged<ImageProvider<Object>>? onProvider;
 
   final Widget fallback;
+
+  /// 第一帧解码出来时淡入，避免「占位色块 → 封面」硬切。
+  final bool fadeInOnLoad;
 
   @override
   State<_CoverImage> createState() => _CoverImageState();
@@ -653,6 +669,23 @@ class _CoverImageState extends State<_CoverImage> {
       image: provider,
       fit: BoxFit.cover,
       gaplessPlayback: true,
+      frameBuilder:
+          (
+            BuildContext context,
+            Widget child,
+            int? frame,
+            bool wasSynchronouslyLoaded,
+          ) {
+            if (!widget.fadeInOnLoad || wasSynchronouslyLoaded) {
+              return child;
+            }
+            return AnimatedOpacity(
+              opacity: frame == null ? 0 : 1,
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
+              child: child,
+            );
+          },
       errorBuilder: (BuildContext context, Object error, StackTrace? stack) =>
           widget.fallback,
     );
