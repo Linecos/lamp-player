@@ -21,6 +21,7 @@ Future<void> showPlaybackQueueDialog(
   required PlaybackQueue queue,
   required Future<void> Function() onChanged,
   VoidCallback? onOpenPosterWall,
+  bool isPlaying = true,
 }) {
   return showDialog<void>(
     context: context,
@@ -28,6 +29,7 @@ Future<void> showPlaybackQueueDialog(
       queue: queue,
       onChanged: onChanged,
       onOpenPosterWall: onOpenPosterWall,
+      isPlaying: isPlaying,
     ),
   );
 }
@@ -37,11 +39,13 @@ class _PlaybackQueueDialog extends StatefulWidget {
     required this.queue,
     required this.onChanged,
     this.onOpenPosterWall,
+    required this.isPlaying,
   });
 
   final PlaybackQueue queue;
   final Future<void> Function() onChanged;
   final VoidCallback? onOpenPosterWall;
+  final bool isPlaying;
 
   @override
   State<_PlaybackQueueDialog> createState() => _PlaybackQueueDialogState();
@@ -297,6 +301,7 @@ class _PlaybackQueueDialogState extends State<_PlaybackQueueDialog> {
                                               ? PlayingBars(
                                                   size: 18,
                                                   color: scheme.primary,
+                                                  active: widget.isPlaying,
                                                 )
                                               : Text(
                                                   '${index + 1}',

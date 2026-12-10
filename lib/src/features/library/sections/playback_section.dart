@@ -1043,6 +1043,7 @@ extension _PlaybackSection on _LibraryPageState {
       queue: _queue,
       onChanged: _onQueueChanged,
       onOpenPosterWall: () => unawaited(_openPosterWall()),
+      isPlaying: _isPlaying,
     );
   }
 

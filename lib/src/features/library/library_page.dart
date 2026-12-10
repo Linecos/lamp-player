@@ -1018,6 +1018,12 @@ class _LibraryPageState extends State<LibraryPage>
   final ValueNotifier<NowPlayingData> _nowPlaying =
       ValueNotifier<NowPlayingData>(const NowPlayingData());
 
+  /// 播放 / 暂停：列表里的跳动柱自己监听它。
+  ///
+  /// 分区按 `_stateVersion` 缓存，暂停不重建列表，所以只能推 notifier，
+  /// 否则柱子会一直停在首次构建时的播放态。
+  final ValueNotifier<bool> _playingNotifier = ValueNotifier<bool>(false);
+
   /// 是否有文件正拖在窗口上（显示导入提示）
   bool _dragging = false;
 
@@ -1123,7 +1129,7 @@ class _LibraryPageState extends State<LibraryPage>
   /// 只改「播放态」（`_isPlaying` / `_position` / `_duration`）时用它：不推进版本。
   ///
   /// 分区快照只关心内容本身（列表数据与 `_currentTrack` → `playingPath`），
-  /// 没有一个分区在 build 里读播放态。走 [_update] 的话，播放 / 暂停 / 停止 /
+  /// 只有列表里的跳动柱要读 `isPlaying`——暂停时它得停住。走 [_update] 的话，播放 / 暂停 / 停止 /
   /// 自然播完每一条命令都会让可见分区整体重建一次——上千行的列表、整页封面网格
   /// 重建出来的内容与上一次完全相同，纯属白做；换歌还会有两次（起播前后各一次）。
   void _updatePlayer(VoidCallback fn) {
@@ -1411,6 +1417,7 @@ class _LibraryPageState extends State<LibraryPage>
     _searchController.dispose();
     _progress.dispose();
     _nowPlaying.dispose();
+    _playingNotifier.dispose();
     _volumeNotifier.dispose();
     _volumePeek.dispose();
     _lyricAlignment.dispose();

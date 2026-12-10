@@ -243,6 +243,7 @@ extension _ArtistsSection on _LibraryPageState {
                     'tracks:artist:${group.name}',
                   ),
                   playingPath: _currentTrack?.path,
+                  playingListenable: _playingNotifier,
                   onPlay: (Track track) => unawaited(_playFrom(tracks, track)),
                   onOpenAlbum: _openAlbumOf,
                   favoritePaths: _favoritePaths,

@@ -133,6 +133,7 @@ extension _QualitySection on _LibraryPageState {
                     'tracks:quality-${quality.name}',
                   ),
                   playingPath: _currentTrack?.path,
+                  playingListenable: _playingNotifier,
                   flashPath: _flashTrackPath,
                   onPlay: (Track track) => unawaited(_playFrom(tracks, track)),
                   onOpenAlbum: _openAlbumOf,
