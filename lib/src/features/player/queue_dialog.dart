@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/formatters/duration.dart';
@@ -21,7 +22,7 @@ Future<void> showPlaybackQueueDialog(
   required PlaybackQueue queue,
   required Future<void> Function() onChanged,
   VoidCallback? onOpenPosterWall,
-  bool isPlaying = true,
+  ValueListenable<bool>? playingListenable,
 }) {
   return showDialog<void>(
     context: context,
@@ -29,7 +30,7 @@ Future<void> showPlaybackQueueDialog(
       queue: queue,
       onChanged: onChanged,
       onOpenPosterWall: onOpenPosterWall,
-      isPlaying: isPlaying,
+      playingListenable: playingListenable,
     ),
   );
 }
@@ -39,13 +40,15 @@ class _PlaybackQueueDialog extends StatefulWidget {
     required this.queue,
     required this.onChanged,
     this.onOpenPosterWall,
-    required this.isPlaying,
+    this.playingListenable,
   });
 
   final PlaybackQueue queue;
   final Future<void> Function() onChanged;
   final VoidCallback? onOpenPosterWall;
-  final bool isPlaying;
+
+  /// 播放态：面板开着时按空格暂停，柱子也得跟着停住。
+  final ValueListenable<bool>? playingListenable;
 
   @override
   State<_PlaybackQueueDialog> createState() => _PlaybackQueueDialogState();
@@ -301,7 +304,8 @@ class _PlaybackQueueDialogState extends State<_PlaybackQueueDialog> {
                                               ? PlayingBars(
                                                   size: 18,
                                                   color: scheme.primary,
-                                                  active: widget.isPlaying,
+                                                  playingListenable:
+                                                      widget.playingListenable,
                                                 )
                                               : Text(
                                                   '${index + 1}',

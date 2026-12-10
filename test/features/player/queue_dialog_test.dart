@@ -1,6 +1,6 @@
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,6 +55,7 @@ Future<void> _openQueue(
   required int current,
   int count = 8,
   VoidCallback? onOpenPosterWall,
+  ValueListenable<bool>? playingListenable,
 }) async {
   tester.view.physicalSize = const Size(900, 800);
   tester.view.devicePixelRatio = 1;
@@ -83,6 +84,7 @@ Future<void> _openQueue(
                 queue: queue,
                 onChanged: () async {},
                 onOpenPosterWall: onOpenPosterWall,
+                playingListenable: playingListenable,
               ),
               child: const Text('打开'),
             ),
@@ -102,6 +104,31 @@ void main() {
     // Flutter 默认是 Clip.none，子节点能画到 28px 圆角外面，露出直角方块
     expect(AppTheme.light(_seed).dialogTheme.clipBehavior, Clip.antiAlias);
     expect(AppTheme.dark(_seed).dialogTheme.clipBehavior, Clip.antiAlias);
+  });
+
+  testWidgets('面板开着时暂停，柱子跟着停住', (WidgetTester tester) async {
+    final ValueNotifier<bool> playing = ValueNotifier<bool>(true);
+    addTearDown(playing.dispose);
+    await _openQueue(tester, current: 0, playingListenable: playing);
+
+    final PlayingBars bars = tester.widget<PlayingBars>(
+      find.byType(PlayingBars),
+    );
+    expect(
+      bars.playingListenable,
+      same(playing),
+      reason: '弹窗会一直开着，播放态只能靠 notifier 推，不能拿打开那一刻的快照',
+    );
+
+    playing.value = false;
+    await tester.pump();
+    expect(
+      tester
+          .widget<PlayingBars>(find.byType(PlayingBars))
+          .playingListenable
+          ?.value,
+      isFalse,
+    );
   });
 
   testWidgets('选中行高亮只落在那一行，不会画到弹窗顶部', (WidgetTester tester) async {
