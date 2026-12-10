@@ -833,6 +833,9 @@ class CoverShadow extends StatelessWidget {
 ///
 /// [backdrop] 垫在 [cover] 底下（见 [coverFlightBackdrop]）：大图还没解出来的
 /// 头几帧先拿它顶上，解好之后被 [cover] 直接盖住。
+///
+/// [contentScale] 是「画面里那张封面相对飞行框的缩放」（暂停态正在播放页是 0.9）：
+/// 飞行框按 Hero 给的矩形走，内容再乘这一下，终点才和落地后的画面一样大。
 Widget coverFlightShuttle({
   required double size,
   required Widget cover,
@@ -842,6 +845,7 @@ Widget coverFlightShuttle({
   double fromSize = 0,
   double fromRadius = 0,
   double toRadius = 0,
+  double contentScale = 1,
 }) {
   // 两张图同一个盒子、同一份裁剪：垫底那张按自己的尺寸画，再整体拉到飞行框
   final Widget picture = backdrop == null
@@ -869,6 +873,7 @@ Widget coverFlightShuttle({
           child: picture,
         );
   return LayoutBuilder(
+    key: const ValueKey<String>('cover-shuttle'),
     builder: (BuildContext context, BoxConstraints constraints) {
       final double side = constraints.biggest.shortestSide;
       final double scale = size <= 0 || side <= 0 ? 1 : side / size;
@@ -893,7 +898,8 @@ Widget coverFlightShuttle({
         // 缩放围着盒子中心走，而封面在盒子正中，于是封面正好铺满飞行框、
         // 阴影溢出到框外，落点与页面那棵子树逐像素对齐
         child: Transform.scale(
-          scale: scale,
+          key: const ValueKey<String>('cover-shuttle-content'),
+          scale: scale * contentScale,
           child: SizedBox(
             width: size + CoverShadow.spread * 2,
             height: size + CoverShadow.spread * 2,

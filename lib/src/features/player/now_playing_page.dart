@@ -78,6 +78,12 @@ class NowPlayingData {
 /// 歌词加载函数；测试可注入，避免落盘 / 依赖 Rust。
 typedef LyricsLoader = Future<lyrics_api.TrackLyrics> Function(String path);
 
+/// 暂停时封面的缩放：整张（连阴影）缩下去一点，继续播放推回原大。
+///
+/// 封面 Hero 的飞行两端也按它修正（见 build 里的 `createRectTween`）：
+/// Hero 量到的是未缩放的框，不修正的话暂停态开关页面会"大一圈再缩回去"。
+const double pausedCoverScale = 0.9;
+
 /// 正在播放页：大封面 + 曲目信息 + 同步歌词。
 ///
 /// 歌词来源见 `rust/src/lyrics.rs`：同名旁载文件与音频内嵌标签，先后由设置里的
@@ -1300,6 +1306,10 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                         child: Center(
                           child: Hero(
                             tag: coverHeroTag,
+                            // 两端都按「封面框」走：Hero 量到的是这个 `SizedBox`
+                            // 的尺寸，和播放状态无关，开关页面时飞行尺寸稳定。
+                            // 暂停时画面里少的那 10% 由里面的 `AnimatedScale`
+                            // 和飞行 shuttle 的 `contentScale` 一起出。
                             createRectTween: (Rect? begin, Rect? end) =>
                                 RectTween(begin: begin, end: end),
                             // 飞行期间两端默认都换成空白占位，图片流随之松开：
@@ -1336,6 +1346,9 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                             flightShuttleBuilder: (_, _, _, _, _) =>
                                 coverFlightShuttle(
                                   size: size,
+                                  // 暂停时画面里那张是 0.9：飞行的内容也乘同一个
+                                  // 缩放，终点才能和落地后的封面无缝接上
+                                  contentScale: playing ? 1 : pausedCoverScale,
                                   // 大图是冷解码（大封面卸载即 evict），飞行头一两帧
                                   // 还没解出来：垫一层播放岛那份小图顶上，否则两端
                                   // 都换成占位时画面上什么都没有（「封面闪一下」）
@@ -1369,31 +1382,51 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                                       : null,
                                 ),
                             // 阴影挂在 Hero **里面**：留在外面时封面飞走了、那圈黑影
-                            // 还杵在原地
-                            child: CoverShadow(
-                              key: _coverKey,
-                              radius: Radii.xl,
-                              circular: true,
-                              // 旋转用「Transform 在上、RepaintBoundary 在下」：
-                              // Transform 才会被提升成图层矩阵（只改矩阵、复用下面的
-                              // 光栅），反过来套一层边界就每帧重新光栅化一遍
-                              child: ValueListenableBuilder<double>(
-                                valueListenable: CoverSpin.turns,
-                                // 25s 一圈：只在圆形封面 + 播放中才转（见 _syncCoverSpin）
-                                builder:
-                                    (
-                                      BuildContext context,
-                                      double turns,
-                                      Widget? child,
-                                    ) => Transform.rotate(
-                                      key: const ValueKey<String>(
-                                        'now-playing-cover-spin',
-                                      ),
-                                      angle: turns * math.pi * 2,
-                                      child: child,
-                                    ),
-                                // 封面自己一层：转起来只动矩阵，不重画歌词 / 控件
-                                child: RepaintBoundary(child: cover),
+                            // 还杵在原地。
+                            //
+                            // 外面这层 `SizedBox` 是「Hero 量尺寸的那一头」：尺寸
+                            // 常量，暂停时也不变，所以开关页面的飞行框不会忽大忽小。
+                            // 暂停缩下去那 10% 交给里面的 `AnimatedScale`（画面里）
+                            // 和 shuttle 的 `contentScale`（飞行中），两头一致。
+                            child: SizedBox(
+                              key: const ValueKey<String>(
+                                'now-playing-cover-box',
+                              ),
+                              width: size,
+                              height: size,
+                              child: AnimatedScale(
+                                key: const ValueKey<String>(
+                                  'now-playing-cover-scale',
+                                ),
+                                duration: const Duration(milliseconds: 500),
+                                curve: Curves.easeInOutBack,
+                                scale: playing ? 1 : pausedCoverScale,
+                                child: CoverShadow(
+                                  key: _coverKey,
+                                  radius: Radii.xl,
+                                  circular: true,
+                                  // 旋转用「Transform 在上、RepaintBoundary 在下」：
+                                  // Transform 才会被提升成图层矩阵（只改矩阵、复用下面的
+                                  // 光栅），反过来套一层边界就每帧重新光栅化一遍
+                                  child: ValueListenableBuilder<double>(
+                                    valueListenable: CoverSpin.turns,
+                                    // 25s 一圈：只在圆形封面 + 播放中才转（见 _syncCoverSpin）
+                                    builder:
+                                        (
+                                          BuildContext context,
+                                          double turns,
+                                          Widget? child,
+                                        ) => Transform.rotate(
+                                          key: const ValueKey<String>(
+                                            'now-playing-cover-spin',
+                                          ),
+                                          angle: turns * math.pi * 2,
+                                          child: child,
+                                        ),
+                                    // 封面自己一层：转起来只动矩阵，不重画歌词 / 控件
+                                    child: RepaintBoundary(child: cover),
+                                  ),
+                                ),
                               ),
                             ),
                           ),

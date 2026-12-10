@@ -17,6 +17,7 @@ import 'package:lamp_player/src/features/player/lyric_alignment.dart';
 import 'package:lamp_player/src/features/player/lyrics_view.dart';
 import 'package:lamp_player/src/features/player/now_playing_page.dart';
 import 'package:lamp_player/src/features/player/playback_queue.dart';
+import 'package:lamp_player/src/features/player/now_playing_route.dart';
 import 'package:lamp_player/src/features/player/sleep_timer.dart';
 import 'package:lamp_player/src/rust/api/lyrics.dart';
 import 'package:lamp_player/src/rust/api/model.dart';
@@ -2039,6 +2040,115 @@ void main() {
       find.textContaining('跳到'),
       findsNothing,
       reason: '松手就收气泡，不能留在拖动前的悬停位置',
+    );
+  });
+
+  testWidgets('播放 / 暂停时封面整张缩一点再推回', (WidgetTester tester) async {
+    final ValueNotifier<NowPlayingData> notifier = await _pump(
+      tester,
+      data: _data(isPlaying: true),
+    );
+
+    AnimatedScale cover() => tester.widget<AnimatedScale>(
+      find.byKey(const ValueKey<String>('now-playing-cover-scale')),
+    );
+
+    expect(cover().scale, 1, reason: '播放中封面是原大');
+    expect(cover().duration, const Duration(milliseconds: 500));
+
+    notifier.value = _data(isPlaying: false);
+    await tester.pump();
+    expect(cover().scale, 0.9, reason: '暂停时缩到 0.9，像被拿在手里');
+
+    notifier.value = _data(isPlaying: true);
+    await tester.pump();
+    expect(cover().scale, 1, reason: '继续播放推回原大');
+  });
+
+  testWidgets('暂停着打开详情页时，封面飞行不会到大一圈再缩回来', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final Track track = sampleTrack(title: '夜航', artist: '林间电台', album: '夜之专辑');
+    final ValueNotifier<NowPlayingData> notifier =
+        ValueNotifier<NowPlayingData>(_data(track: track, isPlaying: false));
+    addTearDown(notifier.dispose);
+
+    final GlobalKey<NavigatorState> navKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navKey,
+        theme: AppTheme.light(AppTheme.defaultSeed),
+        home: Scaffold(
+          body: Center(
+            child: Hero(
+              tag: coverHeroTag,
+              child: const SizedBox(width: 56, height: 56),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    navKey.currentState!.push(
+      NowPlayingPageRoute(
+        builder: (BuildContext context) => NowPlayingPage(
+          data: notifier,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (double seconds) async {},
+          onShowQueue: () {},
+          onCyclePlayMode: () {},
+          lyricsLoader: (String path) async => const TrackLyrics(
+            lines: <LyricLine>[],
+            plain: '',
+            source: 'none',
+          ),
+          sleepTimer: SleepTimer(
+            isPlaying: () => notifier.value.isPlaying,
+            position: () => notifier.value.position,
+            duration: () => notifier.value.duration,
+            pause: () async {},
+          ),
+        ),
+      ),
+    );
+
+    // 转场 300ms：295ms 时飞行框应该已经到终点附近，和页面里封面那个框一样大
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 295));
+    final Rect flying = tester.getRect(
+      find.byKey(const ValueKey<String>('cover-shuttle')),
+    );
+    final Transform content = tester.widget<Transform>(
+      find.byKey(const ValueKey<String>('cover-shuttle-content')),
+    );
+    await tester.pumpAndSettle();
+    final Rect box = tester.getRect(
+      find.byKey(const ValueKey<String>('now-playing-cover-box')),
+    );
+    final Rect landed = tester.getRect(
+      find.byKey(const ValueKey<String>('now-playing-cover-spin')),
+    );
+
+    expect(
+      flying.width,
+      closeTo(box.width, box.width * 0.04),
+      reason: 'Hero 量的是封面那个固定尺寸的框，暂停与否都该一样大',
+    );
+    expect(
+      content.transform.entry(0, 0),
+      closeTo(pausedCoverScale, 0.03),
+      reason: '暂停态飞行的内容要跟着缩到 0.9',
+    );
+    expect(
+      landed.width,
+      closeTo(box.width * pausedCoverScale, 2),
+      reason: '落地后画面里那张也是 0.9，两头对得上',
     );
   });
 }
