@@ -41,6 +41,7 @@
 - 🎨 Material 3 + 动态取色：九种调色板，浅色 / 深色 / 跟随系统，也可跟随当前封面
 - 🅰️ 界面字体与歌词字体都能换成本机字体，弹窗里逐项字形预览
 - 🧭 侧栏八个分区；曲库五种排序、万级曲目虚拟滚动、A-Z 导轨拖动定位
+- 🖼️ 海报墙：播放队列铺成 12×8 封面墙，拖动 / 滚轮平移、Ctrl+滚轮四档缩放，点一格放大成带滚动歌词、进度与播放控制的大卡；静止 5 秒收起控件
 - 🔎 FTS5 全文检索：歌名 / 歌手 / 专辑，支持拼音与中文子串
 - ✍️ 封面与元数据：内嵌图提取去重、12 个字段写回标签、多选批量处理
 
@@ -62,6 +63,7 @@
 
 - 🗂️ 歌单 / 收藏 / 历史（SQLite）；歌单可拖拽排序、导入导出 M3U
 - 📥 添加目录增量入库；音乐库分区可清理缺失、隐藏歌曲、按音质分档统计
+- 📊 听歌统计：播放次数、听过曲目、活跃天数、本周 / 本月 / 连续天数，一年热力图与歌曲、艺术家排行
 - 🖱️ 曲目右键菜单：入队、收藏、歌单、ReplayGain、定位文件、改元数据、用 MusicTag 打开
 - 💾 会话恢复（音量、进度、队列、分区、窗口）与检查更新
 - 🧷 单实例 + 托盘，关窗继续播放；快捷键全部可自定义
@@ -161,7 +163,7 @@ cargo fetch --manifest-path rust/Cargo.toml
 │   └── src/
 │       ├── app/               应用外壳、路由表、检查更新
 │       ├── theme/             Material 3 主题、调色板、封面取色
-│       ├── features/          页面：library（含各分区与子页面）、player（播放页 / 歌词 / EQ / 频谱 / 桌面歌词）、settings
+│       ├── features/          页面：library（含各分区与子页面）、player（播放页 / 海报墙 / 歌词 / EQ / 频谱 / 桌面歌词）、settings
 │       ├── common/            通用组件与工具（滚动、音频评级、ReplayGain、字体、拼音）
 │       └── rust/              frb 生成代码（禁止手改）
 ├── rust/
@@ -192,6 +194,8 @@ cargo fetch --manifest-path rust/Cargo.toml
 - **[Coriander Player](https://github.com/Ferry-200/coriander_player)**：Flutter + Rust + BASS 的 Windows 本地音乐播放器，Material You 配色
 - **[Salt Player](https://github.com/Moriafly/SaltPlayerSource)**：数十万用户选择的多平台本地音乐播放器
 - **[Lyrico](https://github.com/Replica0110/Lyrico)**：歌词显示与编辑工具，支持逐字歌词、翻译与标签整理
+- **[myMusic](https://github.com/mytv-android/myMusic)**：面向 Android 的 Jetpack Compose 音乐客户端
+- **[Folia](https://github.com/chthollyphile/folia-major)**：以全屏沉浸式歌词为核心的跨平台音乐播放器
 - **[BASS](https://www.un4seen.com/)**：Un4seen 出品的音频解码与输出库，非商用免费
 - **[Lofty](https://github.com/Serial-ATA/lofty-rs)**：Rust 音频元数据读写库，支持多种标签格式
 - **[MusicTag](https://www.cnblogs.com/vinlxc/p/11347744.html)**：Windows 平台上的音频标签编辑工具
