@@ -570,6 +570,11 @@ extension _PlaybackSection on _LibraryPageState {
   /// 内存会成倍地跳。已经在栈上就直接忽略这次。
   Future<void> _openNowPlaying() {
     if (_nowPlayingOpen) {
+      // 这里把盖在上面的海报墙收掉，露出下面那一页。
+      if (_posterWallOpen && !_posterWallClosing) {
+        _posterWallClosing = true;
+        Navigator.of(context).maybePop();
+      }
       return Future<void>.value();
     }
     _nowPlayingOpen = true;
@@ -644,7 +649,16 @@ extension _PlaybackSection on _LibraryPageState {
 
   /// 打开队列海报墙。和播放页一样同一时刻只允许一页。
   Future<void> _openPosterWall() {
-    if (_posterWallOpen || _queue.isEmpty) {
+    if (_queue.isEmpty) {
+      return Future<void>.value();
+    }
+    if (_posterWallOpen) {
+      // 墙还在栈里，只是被播放页盖住了（墙 → 打开播放页 → 队列 → 海报墙）。
+      // 再 push 一层会被上面的防重入挡掉，看着就是点了没反应；把上层收掉，
+      // 回到已经开着的那面墙（连点也只会回到墙，不会把根页一起弹掉）。
+      Navigator.of(context).popUntil((Route<dynamic> route) {
+        return route.settings.name == posterWallRouteName || route.isFirst;
+      });
       return Future<void>.value();
     }
     _posterWallOpen = true;
@@ -679,6 +693,7 @@ extension _PlaybackSection on _LibraryPageState {
         )
         .whenComplete(() {
           _posterWallOpen = false;
+          _posterWallClosing = false;
           // 墙上切过的歌，回到分区再补一次高亮（墙盖着时故意没重建分区）
           _flushSectionsIfStale();
           hangMark('界面：关闭海报墙');

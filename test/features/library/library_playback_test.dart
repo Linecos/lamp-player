@@ -10,6 +10,7 @@ import 'package:lamp_player/src/common/ui_clock.dart';
 import 'package:lamp_player/src/features/library/library_page.dart';
 import 'package:lamp_player/src/features/player/playback_queue.dart';
 import 'package:lamp_player/src/features/player/now_playing_page.dart';
+import 'package:lamp_player/src/features/player/poster_wall_page.dart';
 import 'package:lamp_player/src/features/player/player_bar.dart';
 import 'package:lamp_player/src/rust/api/model.dart';
 import 'package:lamp_player/src/rust/api/player.dart' as rust;
@@ -1604,5 +1605,90 @@ void main() {
     await tester.pump(const Duration(minutes: 15, seconds: 1));
 
     expect(playback.pauseCalls, 1, reason: '到点要暂停，哪怕播放页早就关了（这正是边听边睡的用法）');
+  });
+
+  testWidgets('从墙进播放页、再从播放页的队列回墙，回到原来那面墙', (WidgetTester tester) async {
+    final FakePlaybackService playback = FakePlaybackService(
+      isAvailable: true,
+      durationSecs: 180,
+    );
+    await pumpLibrary(tester, tracks: twoTracks(), playback: playback);
+
+    await tester.tap(find.text('夜航'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // 播放条 → 队列 → 海报墙
+    await tester.tap(find.byTooltip('播放队列'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey<String>('queue-open-poster-wall')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterWallPage), findsOneWidget);
+
+    // 墙上 → 打开播放页（墙还在下面）
+    await tester.tap(find.byKey(const ValueKey<String>('poster-open-player')));
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlayingPage), findsOneWidget);
+    expect(find.byType(PosterWallPage), findsNothing, reason: '墙被播放页盖住');
+
+    // 播放页 → 队列 → 海报墙：应该收掉播放页，回到下面那面墙
+    await tester.tap(find.byKey(const ValueKey<String>('now-playing-queue')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey<String>('queue-open-poster-wall')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byType(PosterWallPage),
+      findsOneWidget,
+      reason: '墙上再点海报墙，要回到已经开着的那面墙',
+    );
+    expect(find.byType(NowPlayingPage), findsNothing, reason: '播放页让开');
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('从播放页经队列打开海报墙，墙上点打开播放页能退回播放页', (WidgetTester tester) async {
+    final FakePlaybackService playback = FakePlaybackService(
+      isAvailable: true,
+      durationSecs: 180,
+    );
+    await pumpLibrary(tester, tracks: twoTracks(), playback: playback);
+
+    await tester.tap(find.text('夜航'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // 播放条 → 播放详情页
+    await tester.tap(
+      find.descendant(of: find.byType(PlayerBar), matching: find.text('夜航')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlayingPage), findsOneWidget);
+
+    // 播放页 → 播放队列 → 海报墙
+    await tester.tap(find.byKey(const ValueKey<String>('now-playing-queue')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey<String>('queue-open-poster-wall')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterWallPage), findsOneWidget);
+
+    // 墙上的「打开播放页」：播放页已经在栈里，应该收掉墙、露出播放页
+    await tester.tap(find.byKey(const ValueKey<String>('poster-open-player')));
+    await tester.pumpAndSettle();
+    expect(find.byType(PosterWallPage), findsNothing, reason: '墙上点打开播放页，墙要收掉');
+    expect(
+      find.byType(NowPlayingPage),
+      findsOneWidget,
+      reason: '播放页本来就在栈里，收掉墙就回到它',
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 }

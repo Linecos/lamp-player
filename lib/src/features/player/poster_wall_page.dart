@@ -85,10 +85,15 @@ class PosterWallPage extends StatefulWidget {
   State<PosterWallPage> createState() => _PosterWallPageState();
 }
 
+/// 海报墙路由的名字：`popUntil` 靠它认出「栈里已经开着一面墙」，
+/// 从播放页再进来时收掉上层回到它，而不是再叠一层。
+const String posterWallRouteName = 'poster-wall';
+
 /// 海报墙的转场：只做轻微缩放和一小段淡入，别盖住墙自己的入场波。
 class PosterWallPageRoute extends PageRouteBuilder<void> {
   PosterWallPageRoute({required WidgetBuilder builder})
     : super(
+        settings: const RouteSettings(name: posterWallRouteName),
         transitionDuration: const Duration(milliseconds: 160),
         reverseTransitionDuration: const Duration(milliseconds: 180),
         pageBuilder: (

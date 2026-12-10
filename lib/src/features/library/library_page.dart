@@ -814,6 +814,7 @@ class _LibraryPageState extends State<LibraryPage>
   /// 每页一份流光 + 歌词 + 大封面，内存成倍跳。
   bool _nowPlayingOpen = false;
   bool _posterWallOpen = false;
+  bool _posterWallClosing = false;
 
   /// 是否按标签里的 ReplayGain 统一响度
   bool _replayGain = false;
