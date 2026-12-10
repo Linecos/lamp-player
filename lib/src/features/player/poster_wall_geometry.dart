@@ -60,8 +60,10 @@ class PosterWallEntrance {
 
 /// 每种窗口尺寸下的格距与圆角。
 ///
-/// 桌面海报墙只保留一档自适应：按窗口短边算出 6×6 大卡的边长，再反推格距。
-/// 大卡太小放不下歌词和控件，太大又会让墙上只剩两三格，所以限在 300–620。
+
+/// 早先按窗口短边反推、块高只有屏高的 93%，四周各露出一圈碎片（26 格）。
+/// 大卡边长因此是屏高的 3/4；下限 300 保证歌词和控件还排得下，上限 1000
+/// 让超高窗口不至于把大卡撑到离谱。
 class PosterWallMetrics {
   const PosterWallMetrics({required this.pitch, required this.gap});
 
@@ -103,9 +105,17 @@ class PosterWallMetrics {
   }
 
   static PosterWallMetrics forSize(Size size, {double zoom = 1}) {
+    // 大卡 = 6 格，块高 = 8 格，所以大卡边长取屏高的 3/4 时块高正好一屏。
+    // 窗口矮到浮层让出的可用区装不下 3/4 屏时（低于约 720 高），以可用区为准，
+    // 别让大卡压到顶栏和底部控件上。
+    // 6 格实际显示 5.95 个格距（扣一道缝），反推格距要除 5.95。
+    final double usable =
+        size.height -
+        PosterWallViewport.defaultInsetTop -
+        PosterWallViewport.defaultInsetBottom;
     final double grown = math
-        .min(size.width * 0.46, size.height * 0.70)
-        .clamp(300.0, 620.0);
+        .min(size.height * 0.75, usable)
+        .clamp(300.0, 1000.0);
     final double pitch = grown / 5.95 * zoom.clamp(zoomMin, zoomMax);
     return PosterWallMetrics(pitch: pitch, gap: pitch * 0.055);
   }
@@ -122,9 +132,13 @@ class PosterWallMetrics {
 class PosterWallViewport {
   const PosterWallViewport({
     required this.size,
-    this.insetTop = 76,
-    this.insetBottom = 88,
+    this.insetTop = defaultInsetTop,
+    this.insetBottom = defaultInsetBottom,
   });
+
+  /// 顶栏与底部控件让出的高度（[PosterWallMetrics.forSize] 也按它算可用区）。
+  static const double defaultInsetTop = 76;
+  static const double defaultInsetBottom = 88;
 
   final Size size;
   final double insetTop;
