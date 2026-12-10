@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -179,6 +180,9 @@ class _PosterWallPageState extends State<PosterWallPage>
   bool _showIndex = true;
   bool _follow = true;
 
+  /// 大卡歌词下面跟不跟一行翻译（罗马音也算）
+  bool _showTranslation = true;
+
   /// 静止一会儿之后把四角控件（左上标题、右上窗口键、右下两颗、大卡上的标签）
   /// 淡出去，鼠标一动再回来。只有指针活动会刷新倒计时：换歌、进度、歌词这些
   /// 自己动的画面不算「操作」。
@@ -198,6 +202,7 @@ class _PosterWallPageState extends State<PosterWallPage>
   static const String _followKey = 'poster_wall_follow';
   static const String _zoomKey = 'poster_wall_zoom';
   static const String _autoHideChromeKey = 'poster_wall_auto_hide_chrome';
+  static const String _translationKey = 'poster_wall_translation';
 
   /// 静止 5 秒开始淡出，按 250ms 一拍数：20 拍
   static const Duration _chromeTick = Duration(milliseconds: 250);
@@ -1170,6 +1175,8 @@ class _PosterWallPageState extends State<PosterWallPage>
       final bool follow = prefs.getBool(_followKey) ?? _follow;
       final bool autoHideChrome =
           prefs.getBool(_autoHideChromeKey) ?? _autoHideChrome;
+      final bool showTranslation =
+          prefs.getBool(_translationKey) ?? _showTranslation;
       final double zoom = PosterWallMetrics.snapZoom(
         prefs.getDouble(_zoomKey) ?? _zoom,
       );
@@ -1179,6 +1186,7 @@ class _PosterWallPageState extends State<PosterWallPage>
         _showIndex = showIndex;
         _follow = follow;
         _autoHideChrome = autoHideChrome;
+        _showTranslation = showTranslation;
       });
       _restartChromeTimer();
       if (zoom != _zoom) {
@@ -1202,6 +1210,7 @@ class _PosterWallPageState extends State<PosterWallPage>
       await prefs.setBool(_showIndexKey, _showIndex);
       await prefs.setBool(_followKey, _follow);
       await prefs.setBool(_autoHideChromeKey, _autoHideChrome);
+      await prefs.setBool(_translationKey, _showTranslation);
       await prefs.setDouble(_zoomKey, _zoom);
     } catch (_) {
       // 写不进就只影响下次打开
@@ -1362,6 +1371,13 @@ class _PosterWallPageState extends State<PosterWallPage>
                           change(() => _showIndex = value),
                     ),
                     toggle(
+                      title: '显示歌词翻译',
+                      subtitle: '大卡里当前行下面跟一行翻译或罗马音',
+                      value: _showTranslation,
+                      onChanged: (bool value) =>
+                          change(() => _showTranslation = value),
+                    ),
+                    toggle(
                       title: '切歌时自动跟随',
                       subtitle: '镜头滑到新歌最近的一份并放大',
                       value: _follow,
@@ -1476,6 +1492,10 @@ class _PosterWallPageState extends State<PosterWallPage>
                   child: Stack(
                     fit: StackFit.expand,
                     children: <Widget>[
+                      Positioned.fill(
+                        key: const ValueKey<String>('poster-wall-backdrop'),
+                        child: _WallBackdrop(scheme: scheme),
+                      ),
                       Listener(
                         key: const ValueKey<String>('poster-wall-gesture'),
                         onPointerSignal: _onPointerSignal,
@@ -1725,6 +1745,7 @@ class _PosterWallPageState extends State<PosterWallPage>
                                     isCurrent: grownTile.song == current,
                                     lyricsOf: widget.lyricsOf,
                                     lyricFontFamily: widget.lyricFontFamily,
+                                    showTranslation: _showTranslation,
                                     onTogglePlay: widget.onTogglePlay,
                                     onPrevious: widget.onPrevious,
                                     onNext: widget.onNext,
@@ -2589,6 +2610,7 @@ class _GrownPosterCard extends StatelessWidget {
     required this.onPlayIndex,
     required this.onOpenNowPlaying,
     this.lyricFontFamily,
+    this.showTranslation = true,
     this.onCover,
   });
 
@@ -2599,6 +2621,7 @@ class _GrownPosterCard extends StatelessWidget {
   final bool isCurrent;
   final lyrics_api.TrackLyrics? Function()? lyricsOf;
   final String? lyricFontFamily;
+  final bool showTranslation;
   final Future<void> Function() onTogglePlay;
   final Future<void> Function() onPrevious;
   final Future<void> Function() onNext;
@@ -2628,6 +2651,7 @@ class _GrownPosterCard extends StatelessWidget {
       onCover: onCover,
       lyricsOf: lyricsOf,
       lyricFontFamily: lyricFontFamily,
+      showTranslation: showTranslation,
       onTogglePlay: onTogglePlay,
       onPrevious: onPrevious,
       onNext: onNext,
@@ -2652,6 +2676,7 @@ class _WallLyrics extends StatefulWidget {
     required this.rows,
     required this.fontSize,
     this.fontFamily,
+    this.showTranslation = true,
   });
 
   final List<lyrics_api.LyricLine> lines;
@@ -2664,6 +2689,9 @@ class _WallLyrics extends StatefulWidget {
 
   /// 设置里的「歌词字体」；为空时跟随界面字体
   final String? fontFamily;
+
+  /// 设置里的「显示歌词翻译」；关掉时排版也不给译文留高度。
+  final bool showTranslation;
 
   @override
   State<_WallLyrics> createState() => _WallLyricsState();
@@ -2715,7 +2743,7 @@ class _WallLyricsState extends State<_WallLyrics>
     _rollAnim = AnimationController(vsync: this, duration: _roll);
     _fillTicker = createTicker(_onFillTick);
     _lines = _filter(widget.lines);
-    _hasTranslation = _anyTranslation(_lines);
+    _hasTranslation = widget.showTranslation && _anyTranslation(_lines);
     _active = _indexAt(widget.positionMs);
     _scroll = _from = _to = _active.toDouble();
     _syncFill();
@@ -2807,10 +2835,11 @@ class _WallLyricsState extends State<_WallLyrics>
       _syncFill();
     }
     // 换歌是整份时间轴换掉：换一套行、直接落位，别从上一首的行号滑过来
-    if (!identical(oldWidget.lines, widget.lines)) {
+    if (!identical(oldWidget.lines, widget.lines) ||
+        oldWidget.showTranslation != widget.showTranslation) {
       _rollAnim.stop();
       _lines = _filter(widget.lines);
-      _hasTranslation = _anyTranslation(_lines);
+      _hasTranslation = widget.showTranslation && _anyTranslation(_lines);
       _active = _indexAt(widget.positionMs);
       _scroll = _from = _to = _active.toDouble();
       return;
@@ -3008,40 +3037,43 @@ class _WallLyricsState extends State<_WallLyrics>
           height: heights[k] + gap,
           child: Opacity(
             opacity: alpha,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: <Widget>[
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: bodyH * scaleOf[k],
-                  child: Align(alignment: Alignment.centerLeft, child: main),
-                ),
-                if (trans.isNotEmpty && reveal[k] > 0.02)
+            child: _FilmBlur(
+              distance: distance,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
                   Positioned(
-                    top: bodyH * scaleOf[k] + transGap,
+                    top: 0,
                     left: 0,
                     right: 0,
-                    child: Opacity(
-                      // 淡得比高度收得快一点：下一行顶上来时译文已经淡没了
-                      opacity: reveal[k] * reveal[k],
-                      child: Text(
-                        trans,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.66),
-                          fontSize:
-                              base * _translationScale * (cjk ? 1.0 : 0.94),
-                          height: _translationLineHeight,
-                          fontWeight: FontWeight.w500,
-                          fontFamily: widget.fontFamily,
+                    height: bodyH * scaleOf[k],
+                    child: Align(alignment: Alignment.centerLeft, child: main),
+                  ),
+                  if (trans.isNotEmpty && reveal[k] > 0.02)
+                    Positioned(
+                      top: bodyH * scaleOf[k] + transGap,
+                      left: 0,
+                      right: 0,
+                      child: Opacity(
+                        // 淡得比高度收得快一点：下一行顶上来时译文已经淡没了
+                        opacity: reveal[k] * reveal[k],
+                        child: Text(
+                          trans,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.66),
+                            fontSize:
+                                base * _translationScale * (cjk ? 1.0 : 0.94),
+                            height: _translationLineHeight,
+                            fontWeight: FontWeight.w500,
+                            fontFamily: widget.fontFamily,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -3267,6 +3299,7 @@ class _CurrentCard extends StatelessWidget {
     this.onCover,
     required this.lyricsOf,
     this.lyricFontFamily,
+    this.showTranslation = true,
     required this.onTogglePlay,
     required this.onPrevious,
     required this.onNext,
@@ -3282,6 +3315,7 @@ class _CurrentCard extends StatelessWidget {
   final ValueChanged<ImageProvider<Object>>? onCover;
   final lyrics_api.TrackLyrics? Function()? lyricsOf;
   final String? lyricFontFamily;
+  final bool showTranslation;
   final Future<void> Function() onTogglePlay;
   final Future<void> Function() onPrevious;
   final Future<void> Function() onNext;
@@ -3446,6 +3480,7 @@ class _CurrentCard extends StatelessWidget {
                         rows: lyricRows,
                         fontSize: lyricSize,
                         fontFamily: lyricFontFamily,
+                        showTranslation: showTranslation,
                       );
                     }),
                   ),
@@ -3745,6 +3780,82 @@ class _OutgoingGrown {
   final Rect from;
   final Rect to;
   final double radius;
+}
+
+/// 墙面底色：主题色的两团椭圆光晕（右下 secondaryContainer、左上 primary）。
+/// 上面还要压一层暗化和暗角，所以这里给得比最终想看到的略重一点。
+class _WallBackdrop extends StatelessWidget {
+  const _WallBackdrop({required this.scheme});
+
+  final ColorScheme scheme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: const Alignment(0.92, 0.96),
+              radius: 0.92,
+              colors: <Color>[
+                scheme.secondaryContainer.withValues(alpha: 0.78),
+                scheme.secondaryContainer.withValues(alpha: 0),
+              ],
+            ),
+          ),
+        ),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: const Alignment(-0.84, -0.88),
+              radius: 0.9,
+              colors: <Color>[
+                scheme.primary.withValues(alpha: 0.3),
+                scheme.primary.withValues(alpha: 0),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 歌词的景深：按离当前行的距离给一点模糊，0 表示不糊（当前行始终清晰）。
+double _lyricBlur(double distance) {
+  final double d = distance.abs();
+  if (d < 0.5) {
+    return 0;
+  }
+  if (d <= 1) {
+    return 0.7 * d;
+  }
+  if (d <= 2) {
+    return 0.7 + 0.5 * (d - 1);
+  }
+  return 1.2;
+}
+
+/// 只在需要时套一层离屏模糊；sigma 很小时直接透传，省一次合成。
+class _FilmBlur extends StatelessWidget {
+  const _FilmBlur({required this.distance, required this.child});
+
+  final double distance;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final double sigma = _lyricBlur(distance);
+    if (sigma <= 0.05) {
+      return child;
+    }
+    return ImageFiltered(
+      imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+      child: child,
+    );
+  }
 }
 
 /// 镜头位置；[setSilently] 给 build 路径用（值已经改了，本次 build 会读到），

@@ -69,6 +69,35 @@ TrackLyrics _lyricSheet() => const TrackLyrics(
   source: 'sidecar',
 );
 
+/// 带译文的两句歌词：用来测「显示歌词翻译」开关
+TrackLyrics _translatedSheet() => const TrackLyrics(
+  lines: <LyricLine>[
+    LyricLine(
+      timeMs: 0,
+      endMs: 20000,
+      text: '第一句',
+      words: <LyricWord>[],
+      translation: '第一句的译文',
+    ),
+    LyricLine(
+      timeMs: 20000,
+      endMs: 40000,
+      text: '第二句',
+      words: <LyricWord>[],
+      translation: '第二句的译文',
+    ),
+    LyricLine(
+      timeMs: 40000,
+      endMs: 60000,
+      text: '第三句',
+      words: <LyricWord>[],
+      translation: '第三句的译文',
+    ),
+  ],
+  plain: '',
+  source: 'sidecar',
+);
+
 /// 只有一行歌词，用来盯「矮窗口里的那一行不溢出」
 TrackLyrics _singleLyricLine() => const TrackLyrics(
   lines: <LyricLine>[
@@ -1417,5 +1446,68 @@ void main() {
       lessThan(40),
       reason: '窗口变大后原来居中的大卡应该还在中央，不能被挤到左上角',
     );
+  });
+
+  testWidgets('设置里可以关掉歌词翻译，选择会存下来', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '译文曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 25,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+          lyricsOf: _translatedSheet,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('第二句的译文'), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('poster-wall-settings')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('显示歌词翻译'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('poster-wall-settings-close')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('第二句的译文'), findsNothing, reason: '关掉之后歌词区不该再排译文');
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('poster_wall_translation'), isFalse);
   });
 }
