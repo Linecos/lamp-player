@@ -1469,6 +1469,95 @@ void main() {
     expect(find.text('1.25×'), findsOneWidget);
   });
 
+  testWidgets('滚轮纵向平移，Shift+滚轮横向平移', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '滚轮曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 10,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    final Finder card = find.byKey(const ValueKey<String>('poster-grown-card'));
+    final Rect start = tester.getRect(card);
+
+    // 普通滚轮：只动纵向
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: const Offset(550, 400),
+        scrollDelta: const Offset(0, 80),
+        kind: PointerDeviceKind.mouse,
+      ),
+    );
+    await tester.pump();
+    final Rect vertical = tester.getRect(card);
+    expect(
+      (vertical.top - start.top).abs(),
+      greaterThan(8),
+      reason: '滚轮应该让墙面纵向移动',
+    );
+    expect(
+      (vertical.left - start.left).abs(),
+      lessThan(0.5),
+      reason: '普通滚轮不该横向移动',
+    );
+
+    // Shift+滚轮：只动横向
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: const Offset(550, 400),
+        scrollDelta: const Offset(0, 80),
+        kind: PointerDeviceKind.mouse,
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    final Rect horizontal = tester.getRect(card);
+    expect(
+      (horizontal.left - vertical.left).abs(),
+      greaterThan(8),
+      reason: 'Shift+滚轮应该走横向',
+    );
+    expect(
+      (horizontal.top - vertical.top).abs(),
+      lessThan(0.5),
+      reason: 'Shift+滚轮不该再纵向移动',
+    );
+  });
+
   testWidgets('窗口变大后大卡还在画面中央', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1;

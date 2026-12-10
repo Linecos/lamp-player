@@ -1131,7 +1131,14 @@ class _PosterWallPageState extends State<PosterWallPage>
       );
       return;
     }
-    _camera.dragTo(_camera.position + event.scrollDelta);
+    // 滚轮方向不再自己翻：Windows / macOS 已经在输入层按系统的「滚动方向」
+    // 处理过 delta，这里再反一次就成了双重反转。
+    Offset delta = event.scrollDelta;
+    // Shift+滚轮：把纵向滚轮换成横向平移，和常见编辑器一致。
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      delta = Offset(delta.dy, 0);
+    }
+    _camera.dragTo(_camera.position + delta);
     _publishCamera();
   }
 
