@@ -145,6 +145,22 @@ class _PosterWallPageState extends State<PosterWallPage>
   /// 换卡时大卡从哪张格子长出来；null 表示直接落在目标位置。
   Rect? _growFromRect;
 
+  /// 鼠标停在哪一格。用 notifier 单独驱动一层描边：hover 每跨一格就
+  /// 重建整页的话，大卡里的歌词和进度也会跟着重排一遍。
+  final ValueNotifier<PosterWallSlot?> _hoverNotifier =
+      ValueNotifier<PosterWallSlot?>(null);
+
+  /// 键盘光标停在哪一格。
+  PosterWallSlot? _cursorSlot;
+
+  /// Tab 进入键盘导航后，方向键才用来走位；否则方向键仍是快进 / 快退。
+  bool _keyboardNav = false;
+
+  /// 触摸板双指：记录起手视角与基准缩放，按比例切到最近的档位。
+  double _pinchBaseZoom = 1;
+  double _pinchBaseScale = 1;
+  Offset _pinchPan = Offset.zero;
+
   int _currentIndex = -1;
   String? _currentPath;
   bool _initialized = false;
@@ -305,6 +321,7 @@ class _PosterWallPageState extends State<PosterWallPage>
     }
     _coverProviders.clear();
     _cameraPos.dispose();
+    _hoverNotifier.dispose();
     _outgoingMove.dispose();
     widget.data.removeListener(_onData);
     _entrance.dispose();
@@ -342,10 +359,12 @@ class _PosterWallPageState extends State<PosterWallPage>
       final String grownKey = inGrownBlock
           ? '${grown.bx}:${grown.by}:${grown.slot}'
           : 'plain';
+      final bool focused = _keyboardNav && _cursorSlot == tile.slot;
       final String cacheKey =
           '${tile.slot.bx}:${tile.slot.by}:${tile.slot.slot}'
           '|${tracks[tile.song].path}'
           '|$isCurrent|$_layoutEpoch|$grownKey'
+          '|${focused ? 1 : 0}'
           '|${_tint.toStringAsFixed(2)}|$_lightsOut'
           '|$showIndex|$minimal'
           '|${scene.metrics.pitch.toStringAsFixed(1)}';
@@ -370,6 +389,7 @@ class _PosterWallPageState extends State<PosterWallPage>
             lightsOut: _lightsOut,
             showIndex: showIndex,
             minimal: minimal,
+            focused: focused,
             radius: tile.cells.shortSide >= 3
                 ? scene.metrics.radiusLarge
                 : scene.metrics.radiusSmall,
@@ -566,6 +586,7 @@ class _PosterWallPageState extends State<PosterWallPage>
       return;
     }
     _grown = copy;
+    _cursorSlot = copy;
     _growFromRect = null;
     _scene = scene.withGrown(copy);
     final Offset target = _scene!.centerTarget(copy, viewport);
@@ -606,6 +627,7 @@ class _PosterWallPageState extends State<PosterWallPage>
     final Rect from = scene.rectAt(copy);
     setState(() {
       _grown = copy;
+      _cursorSlot = copy;
       _growFromRect = from;
       _scene = scene.withGrown(copy);
     });
@@ -667,34 +689,311 @@ class _PosterWallPageState extends State<PosterWallPage>
     }
   }
 
-  /// 点击时按屏幕点反查格子。
+  /// 屏幕点落在哪一格（世界坐标反查）；落在大卡上返回 null。
   ///
-  /// 格子现在是世界坐标的 `Positioned`，外面套了一层平移；Flutter 的
+  /// 格子是世界坐标的 `Positioned`，外面套了一层平移；Flutter 的
   /// `RenderStack.hitTest` 会先判断自身尺寸，逆变换回来的世界坐标常常在
-  /// 一屏之外，直接把 `onTap` 交给格子会点不动。
-  void _tapAt(Offset local) {
+  /// 一屏之外，所以命中也走这里，而不是靠格子的 `onTap`。
+  PosterWallSlot? _slotAt(Offset local) {
     final PosterWallScene? scene = _scene;
     final PosterWallViewport? viewport = _viewport;
-    if (scene == null || viewport == null) {
-      return;
+    if (scene == null || viewport == null || scene.songCount <= 0) {
+      return null;
     }
     final PosterWallSlot? grown = scene.grown;
-    if (grown != null) {
-      final Rect grownRect = scene.tileAt(grown).rect.shift(-_camera.position);
-      if (grownRect.contains(local)) {
-        return;
-      }
+    if (grown != null &&
+        scene.tileAt(grown).rect.shift(-_camera.position).contains(local)) {
+      return null;
     }
     final Offset world = local + _camera.position;
+    final int bx = (world.dx / scene.metrics.blockWidth).floor();
+    final int by = (world.dy / scene.metrics.blockHeight).floor();
+    final List<PosterUnitRect> rects = scene.rectsOf(bx, by);
+    for (int slot = 0; slot < PosterWallLayout.slots; slot += 1) {
+      if (scene.worldRect(bx, by, rects[slot]).contains(world)) {
+        return PosterWallSlot(bx, by, slot);
+      }
+    }
+    return null;
+  }
+
+  void _tapAt(Offset local) {
+    final PosterWallSlot? slot = _slotAt(local);
+    final PosterWallScene? scene = _scene;
+    if (slot == null || scene == null) {
+      return;
+    }
+    final PosterWallTile tile = scene.tileAt(slot);
+    if (!tile.grown) {
+      _growTile(tile);
+    }
+  }
+
+  /// 鼠标悬停：只更新一格描边，拖动中不参与（不然拖墙时满屏描边乱跳）。
+  void _updateHover(Offset local) {
+    if (_dragPointer != null) {
+      return;
+    }
+    // 顶栏那一带不参与：它盖在墙上面，鼠标落到按钮上时不该给底下格子描边。
+    _hoverNotifier.value = local.dy < 72 ? null : _slotAt(local);
+  }
+
+  void _clearHover() {
+    _hoverNotifier.value = null;
+  }
+
+  /// 键盘走位：从当前光标（没有就从正在播放那张）往这个方向找最近的格。
+  void _moveCursor(int dx, int dy) {
+    final PosterWallScene? scene = _scene;
+    final PosterWallViewport? viewport = _viewport;
+    if (scene == null || viewport == null || scene.songCount <= 0) {
+      return;
+    }
+    PosterWallSlot? from = _cursorSlot;
+    if (from == null) {
+      final int index = _currentIndex >= 0 ? _currentIndex : 0;
+      from = scene.nearestCopy(index, _camera.position, viewport.cardCenter);
+      if (from == null) {
+        return;
+      }
+      // 第一次按键：光标先落在正在播放那张，同一次按键里再走一步，
+      // 免得「按了没反应」。
+    }
+    final Offset origin = scene.rectAt(from).center;
+    PosterWallSlot? best;
+    double bestScore = double.infinity;
     for (final PosterWallTile tile in scene.visibleTiles(
       _camera.position,
       viewport.size,
     )) {
-      if (!tile.grown && tile.rect.contains(world)) {
-        _growTile(tile);
-        return;
+      if (tile.grown || tile.slot == from) {
+        continue;
+      }
+      final Offset center = tile.rect.center;
+      final double ox = center.dx - origin.dx;
+      final double oy = center.dy - origin.dy;
+      final double along;
+      final double across;
+      if (dx != 0) {
+        if (ox * dx <= 1) {
+          continue;
+        }
+        along = ox.abs();
+        across = oy.abs();
+      } else {
+        if (oy * dy <= 1) {
+          continue;
+        }
+        along = oy.abs();
+        across = ox.abs();
+      }
+      // 太斜的格子跳过：横向走位时不该跳到另一行的邻居。
+      if (across > along * 1.6) {
+        continue;
+      }
+      final double score = along + across * 2.2;
+      if (score < bestScore) {
+        bestScore = score;
+        best = tile.slot;
       }
     }
+    if (best == null) {
+      return;
+    }
+    setState(() => _cursorSlot = best);
+    _revealSlot(best, scene, viewport);
+  }
+
+  /// 离屏幕中心最近的可见小格（放大卡不算）。
+  PosterWallSlot? _nearestPlainSlot(
+    PosterWallScene scene,
+    PosterWallViewport viewport,
+  ) {
+    final Offset center = viewport.cardCenter;
+    final Rect view = Rect.fromLTWH(
+      0,
+      0,
+      viewport.size.width,
+      viewport.size.height,
+    );
+    PosterWallSlot? best;
+    double bestDistance = double.infinity;
+    for (final PosterWallTile tile in scene.visibleTiles(
+      _camera.position,
+      viewport.size,
+    )) {
+      if (tile.grown) {
+        continue;
+      }
+      final Rect screen = tile.rect.shift(-_camera.position);
+      if (!view.overlaps(screen)) {
+        continue;
+      }
+      final double distance = (screen.center - center).distance;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = tile.slot;
+      }
+    }
+    return best;
+  }
+
+  /// 光标走出视口时把镜头跟过去（留 48 的边）。
+  void _revealSlot(
+    PosterWallSlot slot,
+    PosterWallScene scene,
+    PosterWallViewport viewport,
+  ) {
+    final Rect world = scene.rectAt(slot);
+    final Rect screen = world.shift(-_camera.position);
+    final Rect safe = Rect.fromLTWH(
+      0,
+      0,
+      viewport.size.width,
+      viewport.size.height,
+    ).deflate(48);
+    if (safe.contains(screen.topLeft) && safe.contains(screen.bottomRight)) {
+      return;
+    }
+    _camera.animateTo(world.center - viewport.size.center(Offset.zero));
+    _ensureTicking();
+  }
+
+  /// 收起大卡（Esc 的第一层），光标停在它原来那一格。
+  void _collapseGrown() {
+    final PosterWallScene? scene = _scene;
+    final PosterWallSlot? grown = scene?.grown;
+    if (scene == null || grown == null) {
+      return;
+    }
+    _startOutgoing(scene, grown);
+    setState(() {
+      _cursorSlot = grown;
+      _grown = null;
+      _growFromRect = null;
+      _scene = scene.withGrown(null);
+    });
+  }
+
+  /// 墙内的键盘处理。
+  ///
+  /// 方向键在播放器里本来就是「快进 / 快退」，所以走位单独开一层：
+  /// 按 Tab 进入键盘导航（光标亮起），这时方向键选格、Enter 放大、
+  /// Esc 退出导航；没进入导航时这些键原样交给快捷键。
+  KeyEventResult _onWallKey(KeyEvent event) {
+    if (event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    final LogicalKeyboardKey key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.tab) {
+      _pokeChrome();
+      setState(() => _keyboardNav = !_keyboardNav);
+      if (_keyboardNav) {
+        final PosterWallScene? scene = _scene;
+        final PosterWallViewport? viewport = _viewport;
+        if (scene != null && viewport != null) {
+          // 原光标可能正落在放大卡上（它没有小格描边），换到最近的可见小格。
+          final PosterWallSlot? slot = _nearestPlainSlot(scene, viewport);
+          if (slot != null) {
+            _cursorSlot = slot;
+          }
+        }
+      }
+      return KeyEventResult.handled;
+    }
+
+    if (key == LogicalKeyboardKey.escape) {
+      if (_keyboardNav) {
+        setState(() => _keyboardNav = false);
+        return KeyEventResult.handled;
+      }
+      if (_grown != null) {
+        _pokeChrome();
+        _collapseGrown();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    if (!_keyboardNav) {
+      return KeyEventResult.ignored;
+    }
+
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      final PosterWallSlot? slot = _cursorSlot;
+      final PosterWallScene? scene = _scene;
+      if (slot != null && scene != null) {
+        final PosterWallTile tile = scene.tileAt(slot);
+        if (!tile.grown && tile.song >= 0) {
+          _pokeChrome();
+          _growTile(tile);
+          return KeyEventResult.handled;
+        }
+      }
+      return KeyEventResult.ignored;
+    }
+
+    final int dx = key == LogicalKeyboardKey.arrowLeft
+        ? -1
+        : key == LogicalKeyboardKey.arrowRight
+        ? 1
+        : 0;
+    final int dy = key == LogicalKeyboardKey.arrowUp
+        ? -1
+        : key == LogicalKeyboardKey.arrowDown
+        ? 1
+        : 0;
+    if (dx == 0 && dy == 0) {
+      return KeyEventResult.ignored;
+    }
+    _pokeChrome();
+    _moveCursor(dx, dy);
+    return KeyEventResult.handled;
+  }
+
+  void _onPanZoomStart(PointerPanZoomStartEvent event) {
+    // 双指进来就把单指拖动状态清掉，免得两根手指一起被当成拖墙。
+    _dragPointer = null;
+    _dragStart = null;
+    _velocityTracker = null;
+    _dragging = false;
+    _ticker.stop();
+    _lastTick = Duration.zero;
+    _pinchBaseZoom = _zoom;
+    _pinchBaseScale = 1;
+    _pinchPan = Offset.zero;
+  }
+
+  void _onPanZoomUpdate(PointerPanZoomUpdateEvent event) {
+    final Offset delta = event.pan - _pinchPan;
+    _pinchPan = event.pan;
+    if (delta != Offset.zero) {
+      _camera.dragTo(_camera.position - delta);
+      _publishCamera();
+    }
+    if (_pinchBaseScale <= 0) {
+      return;
+    }
+    final double ratio = event.scale / _pinchBaseScale;
+    // 跨档才切：手指微抖不该在相邻两档之间来回跳。
+    if ((ratio - 1).abs() < 0.12) {
+      return;
+    }
+    final double next = PosterWallMetrics.snapZoom(_pinchBaseZoom * ratio);
+    if (next == _zoom) {
+      return;
+    }
+    // 触摸板没有单点坐标，按屏幕中心缩放，手感和双指捏合一致。
+    _zoomTo(next, _viewport?.cardCenter ?? Offset.zero);
+    _pinchBaseZoom = _zoom;
+    _pinchBaseScale = event.scale;
+  }
+
+  void _onPanZoomEnd(PointerPanZoomEndEvent event) {
+    _pinchPan = Offset.zero;
+    _pinchBaseScale = 1;
   }
 
   void _growTile(PosterWallTile tile) {
@@ -704,6 +1003,7 @@ class _PosterWallPageState extends State<PosterWallPage>
       return;
     }
     hangMark('海报墙：换卡 ${tile.song + 1}');
+    _cursorSlot = tile.slot;
     if (_grown != null) {
       _startOutgoing(scene, _grown!);
     }
@@ -743,6 +1043,9 @@ class _PosterWallPageState extends State<PosterWallPage>
   void _onPointerDown(PointerDownEvent event) {
     if (_dragPointer != null || (event.buttons & kPrimaryButton) == 0) {
       return;
+    }
+    if (_keyboardNav) {
+      setState(() => _keyboardNav = false);
     }
     _dragPointer = event.pointer;
     _dragStart = event.localPosition;
@@ -1138,6 +1441,7 @@ class _PosterWallPageState extends State<PosterWallPage>
         },
         child: Focus(
           autofocus: true,
+          onKeyEvent: (FocusNode node, KeyEvent event) => _onWallKey(event),
           // 这里刻意不再挂 `ValueListenableBuilder(data)`：进度每 250ms 推一次，
           // 挂上等于整面墙连同大卡一起重建（一次十几毫秒，切歌时正好叠上换卡）。
           // 换歌只看下标，`_onData` 已经 setState；卡片自己的进度由
@@ -1157,269 +1461,356 @@ class _PosterWallPageState extends State<PosterWallPage>
                   ? '$total 首 · 正在播放第 ${current + 1} 首'
                   : '$total 首';
 
-              return Listener(
-                // 只用来「知道有人动过鼠标」：translucent 不拦事件，下面的拖动、
-                // 点击照旧落到墙上
-                behavior: HitTestBehavior.translucent,
-                onPointerHover: (PointerHoverEvent _) => _pokeChrome(),
-                onPointerDown: (PointerDownEvent _) => _pokeChrome(),
-                onPointerMove: (PointerMoveEvent _) => _pokeChrome(),
-                onPointerSignal: (PointerSignalEvent _) => _pokeChrome(),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    Listener(
-                      key: const ValueKey<String>('poster-wall-gesture'),
-                      onPointerSignal: _onPointerSignal,
-                      onPointerDown: _onPointerDown,
-                      onPointerMove: _onPointerMove,
-                      onPointerUp: _onPointerUp,
-                      onPointerCancel: _onPointerCancel,
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.grab,
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          // 每个孩子都要带 key：外层这些层是条件出现的，靠下标匹配
-                          // 会让「旧大卡退场层撤掉」那一刻把新大卡的元素顶掉重挂，
-                          // 于是刚长完的大卡又从小格重新长一遍。
-                          children: <Widget>[
-                            if (scene != null && viewport != null && !empty)
-                              Positioned.fill(
-                                key: const ValueKey<String>(
-                                  'poster-wall-field',
+              return MouseRegion(
+                onHover: (PointerHoverEvent event) =>
+                    _updateHover(event.localPosition),
+                onExit: (PointerExitEvent _) => _clearHover(),
+                child: Listener(
+                  // 只用来「知道有人动过鼠标」：translucent 不拦事件，下面的拖动、
+                  // 点击照旧落到墙上
+                  behavior: HitTestBehavior.translucent,
+                  onPointerHover: (PointerHoverEvent _) => _pokeChrome(),
+                  onPointerDown: (PointerDownEvent _) => _pokeChrome(),
+                  onPointerMove: (PointerMoveEvent _) => _pokeChrome(),
+                  onPointerSignal: (PointerSignalEvent _) => _pokeChrome(),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      Listener(
+                        key: const ValueKey<String>('poster-wall-gesture'),
+                        onPointerSignal: _onPointerSignal,
+                        onPointerPanZoomStart: _onPanZoomStart,
+                        onPointerPanZoomUpdate: _onPanZoomUpdate,
+                        onPointerPanZoomEnd: _onPanZoomEnd,
+                        onPointerDown: _onPointerDown,
+                        onPointerMove: _onPointerMove,
+                        onPointerUp: _onPointerUp,
+                        onPointerCancel: _onPointerCancel,
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.grab,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            // 每个孩子都要带 key：外层这些层是条件出现的，靠下标匹配
+                            // 会让「旧大卡退场层撤掉」那一刻把新大卡的元素顶掉重挂，
+                            // 于是刚长完的大卡又从小格重新长一遍。
+                            children: <Widget>[
+                              if (scene != null && viewport != null && !empty)
+                                Positioned.fill(
+                                  key: const ValueKey<String>(
+                                    'poster-wall-field',
+                                  ),
+                                  child: AnimatedBuilder(
+                                    animation: _cameraPos,
+                                    builder:
+                                        (BuildContext context, Widget? child) =>
+                                            Transform.translate(
+                                              offset: -_cameraPos.value,
+                                              child: child,
+                                            ),
+                                    // 整墙一个边界：拖动时只换矩阵，格子既不重建也不重绘。
+                                    child: RepaintBoundary(
+                                      child: Stack(
+                                        clipBehavior: Clip.none,
+                                        children: <Widget>[
+                                          ..._tilesFor(
+                                            scene,
+                                            viewport,
+                                            tracks,
+                                            current,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                                child: AnimatedBuilder(
+                              if (empty)
+                                Center(
+                                  key: const ValueKey<String>(
+                                    'poster-wall-empty',
+                                  ),
+                                  child: Text(
+                                    '队列还是空的，先从曲库播放一首',
+                                    style: Theme.of(context).textTheme.bodyLarge
+                                        ?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                ),
+                              if (!empty)
+                                const IgnorePointer(
+                                  key: ValueKey<String>('poster-wall-dim'),
+                                  child: ColoredBox(color: Color(0x52000000)),
+                                ),
+                              if (!empty)
+                                IgnorePointer(
+                                  key: const ValueKey<String>(
+                                    'poster-wall-vignette',
+                                  ),
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      gradient: RadialGradient(
+                                        center: Alignment.center,
+                                        radius: 0.95,
+                                        colors: <Color>[
+                                          Colors.transparent,
+                                          Color(0x8C000000),
+                                        ],
+                                        stops: <double>[0.42, 1],
+                                      ),
+                                    ),
+                                    child: const SizedBox.expand(),
+                                  ),
+                                ),
+                              if (!empty)
+                                Positioned.fill(
+                                  key: const ValueKey<String>(
+                                    'poster-wall-hover-ring',
+                                  ),
+                                  child: IgnorePointer(
+                                    child: AnimatedBuilder(
+                                      animation: Listenable.merge(<Listenable>[
+                                        _hoverNotifier,
+                                        _cameraPos,
+                                      ]),
+                                      builder: (BuildContext context, Widget? child) {
+                                        final PosterWallSlot? slot =
+                                            _hoverNotifier.value;
+                                        final PosterWallScene? current = _scene;
+                                        // 键盘导航时焦点框由格子自己画，两圈不叠。
+                                        if (slot == null ||
+                                            current == null ||
+                                            _keyboardNav) {
+                                          return const SizedBox.shrink();
+                                        }
+                                        final PosterWallTile tile = current
+                                            .tileAt(slot);
+                                        if (tile.grown) {
+                                          return const SizedBox.shrink();
+                                        }
+                                        final Rect rect = tile.rect.shift(
+                                          -_cameraPos.value,
+                                        );
+                                        return Stack(
+                                          clipBehavior: Clip.none,
+                                          children: <Widget>[
+                                            Positioned(
+                                              left: rect.left,
+                                              top: rect.top,
+                                              width: rect.width,
+                                              height: rect.height,
+                                              child: DecoratedBox(
+                                                key: const ValueKey<String>(
+                                                  'poster-tile-hover-ring',
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                        tile.cells.shortSide >=
+                                                                3
+                                                            ? current
+                                                                  .metrics
+                                                                  .radiusLarge
+                                                            : current
+                                                                  .metrics
+                                                                  .radiusSmall,
+                                                      ),
+                                                  border: Border.all(
+                                                    color: scheme.primary
+                                                        .withValues(alpha: 0.6),
+                                                    width: 1.5,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              if (_outgoing != null && !empty)
+                                AnimatedBuilder(
+                                  key: const ValueKey<String>(
+                                    'poster-outgoing-card',
+                                  ),
+                                  animation: Listenable.merge(<Listenable>[
+                                    _cameraPos,
+                                    _outgoingMove,
+                                  ]),
+                                  // 旧卡整张只建一次（带自己的重绘边界）：缩回去的
+                                  // 每帧只是换一次矩阵和透明度，不再重建封面。
+                                  child: RepaintBoundary(
+                                    child: SizedBox(
+                                      width: _outgoing!.from.width,
+                                      height: _outgoing!.from.height,
+                                      child: _SmallPoster(
+                                        track: tracks[_outgoing!.song],
+                                        index: _outgoing!.song,
+                                        current: false,
+                                        width: _outgoing!.from.width,
+                                        height: _outgoing!.from.height,
+                                        radius: _outgoing!.radius,
+                                        tint: _tint,
+                                        showIndex: false,
+                                        onCover: _trackCover,
+                                      ),
+                                    ),
+                                  ),
+                                  builder:
+                                      (BuildContext context, Widget? child) {
+                                        final _OutgoingGrown out = _outgoing!;
+                                        // 退场要立刻动身。用 easeInCubic 时前 20% 几乎是平的：
+                                        // 镜头不动（自动切歌多半是邻格）的那一下，整张旧大卡会
+                                        // 原地「钉」住一百多毫秒，看着就是开头的顿。
+                                        final double p = Curves.easeOutCubic
+                                            .transform(_outgoingMove.value);
+                                        final Rect rect =
+                                            Rect.lerp(out.from, out.to, p) ??
+                                            out.to;
+                                        return Positioned(
+                                          left: rect.left - _cameraPos.value.dx,
+                                          top: rect.top - _cameraPos.value.dy,
+                                          width: rect.width,
+                                          height: rect.height,
+                                          child: IgnorePointer(
+                                            child: Opacity(
+                                              opacity: (1 - p * 1.1).clamp(
+                                                0.0,
+                                                1.0,
+                                              ),
+                                              child: ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(
+                                                      out.radius,
+                                                    ),
+                                                child: FittedBox(
+                                                  fit: BoxFit.fill,
+                                                  child: child,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                ),
+                              if (grownTile != null && scene != null)
+                                AnimatedBuilder(
+                                  key: const ValueKey<String>(
+                                    'poster-grown-layer',
+                                  ),
                                   animation: _cameraPos,
                                   builder:
                                       (BuildContext context, Widget? child) =>
-                                          Transform.translate(
-                                            offset: -_cameraPos.value,
-                                            child: child,
+                                          _GrownCardLayer(
+                                            key: const ValueKey<String>(
+                                              'poster-grown-card',
+                                            ),
+                                            tile: grownTile,
+                                            fromRect:
+                                                _growFromRect ?? grownTile.rect,
+                                            camera: _cameraPos.value,
+                                            wave: _entrance,
+                                            waveCamera: _waveCamera,
+                                            pitch: scene.metrics.pitch,
+                                            layoutEpoch: _layoutEpoch,
+                                            radius: scene.metrics.radiusGrown,
+                                            content: child!,
                                           ),
-                                  // 整墙一个边界：拖动时只换矩阵，格子既不重建也不重绘。
-                                  child: RepaintBoundary(
-                                    child: Stack(
-                                      clipBehavior: Clip.none,
-                                      children: <Widget>[
-                                        ..._tilesFor(
-                                          scene,
-                                          viewport,
-                                          tracks,
-                                          current,
-                                        ),
-                                      ],
-                                    ),
+                                  // 内容只建一次；镜头动时只重算大卡的屏幕位置。
+                                  child: _GrownPosterCard(
+                                    data: widget.data,
+                                    track: tracks[grownTile.song],
+                                    index: grownTile.song,
+                                    total: total,
+                                    isCurrent: grownTile.song == current,
+                                    lyricsOf: widget.lyricsOf,
+                                    lyricFontFamily: widget.lyricFontFamily,
+                                    onTogglePlay: widget.onTogglePlay,
+                                    onPrevious: widget.onPrevious,
+                                    onNext: widget.onNext,
+                                    onSeek: widget.onSeek,
+                                    onPlayIndex: widget.onPlayIndex,
+                                    onOpenNowPlaying: widget.onOpenNowPlaying,
+                                    onCover: _trackCover,
                                   ),
                                 ),
-                              ),
-                            if (empty)
-                              Center(
-                                key: const ValueKey<String>(
-                                  'poster-wall-empty',
-                                ),
-                                child: Text(
-                                  '队列还是空的，先从曲库播放一首',
-                                  style: Theme.of(context).textTheme.bodyLarge
-                                      ?.copyWith(
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                ),
-                              ),
-                            if (!empty)
-                              const IgnorePointer(
-                                key: ValueKey<String>('poster-wall-dim'),
-                                child: ColoredBox(color: Color(0x52000000)),
-                              ),
-                            if (!empty)
-                              IgnorePointer(
-                                key: const ValueKey<String>(
-                                  'poster-wall-vignette',
-                                ),
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    gradient: RadialGradient(
-                                      center: Alignment.center,
-                                      radius: 0.95,
-                                      colors: <Color>[
-                                        Colors.transparent,
-                                        Color(0x8C000000),
-                                      ],
-                                      stops: <double>[0.42, 1],
-                                    ),
-                                  ),
-                                  child: const SizedBox.expand(),
-                                ),
-                              ),
-                            if (_outgoing != null && !empty)
-                              AnimatedBuilder(
-                                key: const ValueKey<String>(
-                                  'poster-outgoing-card',
-                                ),
-                                animation: Listenable.merge(<Listenable>[
-                                  _cameraPos,
-                                  _outgoingMove,
-                                ]),
-                                // 旧卡整张只建一次（带自己的重绘边界）：缩回去的
-                                // 每帧只是换一次矩阵和透明度，不再重建封面。
-                                child: RepaintBoundary(
-                                  child: SizedBox(
-                                    width: _outgoing!.from.width,
-                                    height: _outgoing!.from.height,
-                                    child: _SmallPoster(
-                                      track: tracks[_outgoing!.song],
-                                      index: _outgoing!.song,
-                                      current: false,
-                                      width: _outgoing!.from.width,
-                                      height: _outgoing!.from.height,
-                                      radius: _outgoing!.radius,
-                                      tint: _tint,
-                                      showIndex: false,
-                                      onCover: _trackCover,
-                                    ),
-                                  ),
-                                ),
-                                builder: (BuildContext context, Widget? child) {
-                                  final _OutgoingGrown out = _outgoing!;
-                                  // 退场要立刻动身。用 easeInCubic 时前 20% 几乎是平的：
-                                  // 镜头不动（自动切歌多半是邻格）的那一下，整张旧大卡会
-                                  // 原地「钉」住一百多毫秒，看着就是开头的顿。
-                                  final double p = Curves.easeOutCubic
-                                      .transform(_outgoingMove.value);
-                                  final Rect rect =
-                                      Rect.lerp(out.from, out.to, p) ?? out.to;
-                                  return Positioned(
-                                    left: rect.left - _cameraPos.value.dx,
-                                    top: rect.top - _cameraPos.value.dy,
-                                    width: rect.width,
-                                    height: rect.height,
-                                    child: IgnorePointer(
-                                      child: Opacity(
-                                        opacity: (1 - p * 1.1).clamp(0.0, 1.0),
-                                        child: ClipRRect(
-                                          borderRadius: BorderRadius.circular(
-                                            out.radius,
-                                          ),
-                                          child: FittedBox(
-                                            fit: BoxFit.fill,
-                                            child: child,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                            if (grownTile != null && scene != null)
-                              AnimatedBuilder(
-                                key: const ValueKey<String>(
-                                  'poster-grown-layer',
-                                ),
-                                animation: _cameraPos,
-                                builder:
-                                    (BuildContext context, Widget? child) =>
-                                        _GrownCardLayer(
-                                          key: const ValueKey<String>(
-                                            'poster-grown-card',
-                                          ),
-                                          tile: grownTile,
-                                          fromRect:
-                                              _growFromRect ?? grownTile.rect,
-                                          camera: _cameraPos.value,
-                                          wave: _entrance,
-                                          waveCamera: _waveCamera,
-                                          pitch: scene.metrics.pitch,
-                                          layoutEpoch: _layoutEpoch,
-                                          radius: scene.metrics.radiusGrown,
-                                          content: child!,
-                                        ),
-                                // 内容只建一次；镜头动时只重算大卡的屏幕位置。
-                                child: _GrownPosterCard(
-                                  data: widget.data,
-                                  track: tracks[grownTile.song],
-                                  index: grownTile.song,
-                                  total: total,
-                                  isCurrent: grownTile.song == current,
-                                  lyricsOf: widget.lyricsOf,
-                                  lyricFontFamily: widget.lyricFontFamily,
-                                  onTogglePlay: widget.onTogglePlay,
-                                  onPrevious: widget.onPrevious,
-                                  onNext: widget.onNext,
-                                  onSeek: widget.onSeek,
-                                  onPlayIndex: widget.onPlayIndex,
-                                  onOpenNowPlaying: widget.onOpenNowPlaying,
-                                  onCover: _trackCover,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    _WallHeader(
-                      subtitle: subtitle,
-                      onClose: () => Navigator.of(context).maybePop(),
-                      visible: _chromeVisible,
-                    ),
-                    Positioned(
-                      right: Spacing.lg,
-                      bottom: Spacing.lg,
-                      child: _WallChromeFade(
-                        visible: _chromeVisible,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            IconButton.filledTonal(
-                              key: const ValueKey<String>('poster-wall-locate'),
-                              tooltip: '定位正在播放',
-                              onPressed: current >= 0 ? _locateCurrent : null,
-                              icon: const Icon(Icons.my_location),
-                            ),
-                            const SizedBox(width: Spacing.sm),
-                            IconButton.filled(
-                              key: const ValueKey<String>(
-                                'poster-wall-settings',
-                              ),
-                              tooltip: '海报墙设置',
-                              style: IconButton.styleFrom(
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(Radii.md),
-                                ),
-                              ),
-                              onPressed: _openSettings,
-                              icon: const Icon(Icons.tune),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: 300,
-                      right: widget.windowControls == null
-                          ? 0
-                          : LampTitleBar.controlsWidth,
-                      top: 0,
-                      height: LampTitleBar.height,
-                      child: GestureDetector(
-                        key: const ValueKey<String>('poster-wall-window-drag'),
-                        behavior: HitTestBehavior.opaque,
-                        onPanStart: (_) => unawaited(_startWindowDrag()),
-                        onDoubleTap: () => unawaited(_toggleWindowMaximize()),
-                        child: const SizedBox.expand(),
-                      ),
-                    ),
-                    if (widget.windowControls != null)
-                      Positioned(
-                        top: 0,
-                        right: 0,
-                        child: _WallChromeFade(
-                          visible: _chromeVisible,
-                          child: WindowButtons(
-                            controls: widget.windowControls!,
-                            foreground: Colors.white,
-                            castShadow: true,
+                            ],
                           ),
                         ),
                       ),
-                  ],
+                      _WallHeader(
+                        subtitle: subtitle,
+                        onClose: () => Navigator.of(context).maybePop(),
+                        visible: _chromeVisible,
+                      ),
+                      Positioned(
+                        right: Spacing.lg,
+                        bottom: Spacing.lg,
+                        child: _WallChromeFade(
+                          visible: _chromeVisible,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              IconButton.filledTonal(
+                                key: const ValueKey<String>(
+                                  'poster-wall-locate',
+                                ),
+                                tooltip: '定位正在播放',
+                                onPressed: current >= 0 ? _locateCurrent : null,
+                                icon: const Icon(Icons.my_location),
+                              ),
+                              const SizedBox(width: Spacing.sm),
+                              IconButton.filled(
+                                key: const ValueKey<String>(
+                                  'poster-wall-settings',
+                                ),
+                                tooltip: '海报墙设置',
+                                style: IconButton.styleFrom(
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      Radii.md,
+                                    ),
+                                  ),
+                                ),
+                                onPressed: _openSettings,
+                                icon: const Icon(Icons.tune),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        left: 300,
+                        right: widget.windowControls == null
+                            ? 0
+                            : LampTitleBar.controlsWidth,
+                        top: 0,
+                        height: LampTitleBar.height,
+                        child: GestureDetector(
+                          key: const ValueKey<String>(
+                            'poster-wall-window-drag',
+                          ),
+                          behavior: HitTestBehavior.opaque,
+                          onPanStart: (_) => unawaited(_startWindowDrag()),
+                          onDoubleTap: () => unawaited(_toggleWindowMaximize()),
+                          child: const SizedBox.expand(),
+                        ),
+                      ),
+                      if (widget.windowControls != null)
+                        Positioned(
+                          top: 0,
+                          right: 0,
+                          child: _WallChromeFade(
+                            visible: _chromeVisible,
+                            child: WindowButtons(
+                              controls: widget.windowControls!,
+                              foreground: Colors.white,
+                              castShadow: true,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               );
             },
@@ -1741,6 +2132,7 @@ class _WallTile extends StatefulWidget {
     required this.radius,
     required this.onTap,
     this.minimal = false,
+    this.focused = false,
     this.onCover,
   });
 
@@ -1762,6 +2154,7 @@ class _WallTile extends StatefulWidget {
 
   /// 最远视角：只留封面，不画标题、歌手和序号。
   final bool minimal;
+  final bool focused;
   final double radius;
   final VoidCallback onTap;
   final ValueChanged<ImageProvider<Object>>? onCover;
@@ -1839,6 +2232,7 @@ class _WallTileState extends State<_WallTile>
         tint: widget.tint,
         showIndex: widget.showIndex,
         minimal: widget.minimal,
+        focused: widget.focused,
         // 墙上的小格一律按「最大那档格子」解一次封面：换视图 / 重排时
         // 格子大小会在 2×2 和 3×3 之间跳，跟着尺寸取档等于每次都重解一张。
         coverSide: widget.pitch * 3,
@@ -1947,6 +2341,7 @@ class _SmallPoster extends StatelessWidget {
     required this.tint,
     required this.showIndex,
     this.minimal = false,
+    this.focused = false,
     this.coverSide,
     this.onCover,
   });
@@ -1960,6 +2355,9 @@ class _SmallPoster extends StatelessWidget {
   final double tint;
   final bool showIndex;
   final bool minimal;
+
+  /// 键盘光标停在这格上：比正在播放那圈错开一档。
+  final bool focused;
 
   /// 封面按这个逻辑边长取解码档；为空时按实际显示的边长（大卡用）。
   final double? coverSide;
@@ -2060,6 +2458,17 @@ class _SmallPoster extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(radius),
                 border: Border.all(color: scheme.primary, width: 3),
+              ),
+            ),
+          )
+        // 键盘光标：比悬停明显，但让开正在播放那圈粗框。
+        else if (focused)
+          IgnorePointer(
+            child: DecoratedBox(
+              key: const ValueKey<String>('poster-tile-focus-ring'),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                border: Border.all(color: scheme.primary, width: 2.5),
               ),
             ),
           ),

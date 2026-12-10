@@ -1125,6 +1125,237 @@ void main() {
     expect(sought, closeTo(15, 1e-6));
   });
 
+  testWidgets('鼠标悬停在小格上出现细描边，移开就消失', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '悬停曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 10,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // 挑一格不在顶栏底下、也不是正在播放的小格
+    final Finder tiles = find.byWidgetPredicate(
+      (Widget widget) =>
+          widget.key is ValueKey<String> &&
+          (widget.key! as ValueKey<String>).value.startsWith('poster-tile-'),
+    );
+    Offset? target;
+    for (final Element element in tiles.evaluate()) {
+      final String key = (element.widget.key! as ValueKey<String>).value;
+      if (key == 'poster-tile-0:0:2') {
+        continue;
+      }
+      final Offset center = tester.getCenter(find.byKey(ValueKey<String>(key)));
+      // 只挑确实落在视口里的格子：世界坐标的 Positioned 里也有屏幕外的
+      if (center.dx > 120 &&
+          center.dx < 980 &&
+          center.dy > 140 &&
+          center.dy < 700) {
+        target = center;
+        break;
+      }
+    }
+    expect(target, isNotNull, reason: '应该能找到一格可以悬停的小格');
+
+    final TestPointer pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.addPointer(location: Offset.zero));
+    await tester.sendEventToBinding(pointer.hover(target!));
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('poster-tile-hover-ring')),
+      findsOneWidget,
+      reason: '悬停的那一格要有细描边',
+    );
+
+    // 鼠标移出窗口：MouseRegion 的 onExit 该把描边收掉
+    await tester.sendEventToBinding(pointer.removePointer());
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('poster-tile-hover-ring')),
+      findsNothing,
+      reason: '移到空白处应该收回描边',
+    );
+  });
+
+  testWidgets('Tab 进入键盘导航：方向键走位、Enter 放大、Esc 逐层退出', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '导航曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 10,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // 没进导航时方向键仍是快进，不画光标
+    expect(
+      find.byKey(const ValueKey<String>('poster-tile-focus-ring')),
+      findsNothing,
+    );
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    final Finder ring = find.byKey(
+      const ValueKey<String>('poster-tile-focus-ring'),
+    );
+    expect(ring, findsOneWidget, reason: 'Tab 一按就要有键盘光标');
+
+    final Offset before = tester.getCenter(ring);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(ring, findsOneWidget, reason: '走位后光标还在墙上');
+    expect(tester.getCenter(ring), isNot(before), reason: '方向键应该把光标挪到另一格');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      find.byKey(const ValueKey<String>('poster-grown-card')),
+      findsOneWidget,
+      reason: 'Enter 应该把光标那一格放大',
+    );
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(ring, findsNothing, reason: 'Esc 先退出键盘导航');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      find.byKey(const ValueKey<String>('poster-grown-card')),
+      findsNothing,
+      reason: '第二下 Esc 收起大卡，不是直接关掉整面墙',
+    );
+  });
+
+  testWidgets('触摸板双指缩放跨一档', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '缩放曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 10,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    final TestPointer pointer = TestPointer(7, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(
+      pointer.panZoomStart(const Offset(400, 400)),
+    );
+    await tester.sendEventToBinding(
+      pointer.panZoomUpdate(const Offset(400, 400), scale: 1.8),
+    );
+    await tester.sendEventToBinding(pointer.panZoomEnd());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // 打开设置看视角：1.8 倍按最近的档位落到 1.25×
+    await tester.tap(
+      find.byKey(const ValueKey<String>('poster-wall-settings')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('1.25×'), findsOneWidget);
+  });
+
   testWidgets('窗口变大后大卡还在画面中央', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1;
