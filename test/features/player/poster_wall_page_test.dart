@@ -1602,7 +1602,8 @@ void main() {
     final Finder card = find.byKey(const ValueKey<String>('poster-grown-card'));
     final Size before = tester.getSize(card);
 
-    tester.view.physicalSize = const Size(1600, 1000);
+    // 拖边框那种一小步一小步的尺寸变化（面积差 < 1.25 倍）才走防抖。
+    tester.view.physicalSize = const Size(1180, 860);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 40));
     expect(tester.getSize(card), before, reason: '40ms 时还没到防抖窗口，版式应该还是旧的');
@@ -1664,6 +1665,13 @@ void main() {
     // 最大化：视口一夜变大，格子尺寸不变
     tester.view.physicalSize = const Size(1600, 1000);
     await tester.pump();
+    // 第一帧就要在新窗口里居中：先按旧版式画一帧的话，大卡会留在全屏那个
+    // 中心（缩小后的窗口里就是右下角），闪一下才归位
+    expect(
+      (relativeGrown() - before).distance,
+      lessThan(40),
+      reason: '最大化那一帧不该先用旧版式顶一下',
+    );
     await tester.pump(const Duration(milliseconds: 500));
 
     final Offset after = relativeGrown();
@@ -1672,6 +1680,17 @@ void main() {
       lessThan(40),
       reason: '窗口变大后原来居中的大卡应该还在中央，不能被挤到左上角',
     );
+
+    // 还原成窗口：反过来那一下最容易看到「右下角闪过一张大卡」
+    tester.view.physicalSize = const Size(1100, 800);
+    await tester.pump();
+    expect(
+      (relativeGrown() - before).distance,
+      lessThan(40),
+      reason: '还原那一帧也该直接落在新窗口中央',
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    expect((relativeGrown() - before).distance, lessThan(40));
   });
 
   testWidgets('设置里可以关掉歌词翻译，选择会存下来', (WidgetTester tester) async {

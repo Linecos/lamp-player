@@ -739,6 +739,14 @@ class _PosterWallPageState extends State<PosterWallPage>
       _applyLayout(size);
       return;
     }
+    // 最大化 / 还原是一次性换掉半个窗口，不是拖边框那种一帧挪几像素。这种情况
+    // 还攒 80ms 的话，新窗口里前几帧铺的还是全屏那套格子尺寸和镜头：大卡留在
+    // 原来（全屏）的中心，在缩小后的窗口里就落到右下角闪一下，然后才跳回来。
+    final PosterWallViewport? oldViewport = _viewport;
+    if (oldViewport != null && _isLayoutJump(oldViewport.size, size)) {
+      _applyLayout(size);
+      return;
+    }
     _pendingLayout = size;
     _layoutTimer?.cancel();
     _layoutTimer = Timer(const Duration(milliseconds: 80), () {
@@ -752,6 +760,17 @@ class _PosterWallPageState extends State<PosterWallPage>
       _applyLayout(pending);
       setState(() {});
     });
+  }
+
+  /// 这一次的尺寸变化够不够「一下子」（最大化 / 还原）：面积涨到 1.25 倍以上
+  /// 或缩到 0.8 倍以下就算。拖边框时每帧只差百分之几，仍然走攒批。
+  static bool _isLayoutJump(Size before, Size after) {
+    final double area = before.width * before.height;
+    if (area <= 0 || after.width <= 0 || after.height <= 0) {
+      return true;
+    }
+    final double ratio = after.width * after.height / area;
+    return ratio > 1.25 || ratio < 0.8;
   }
 
   /// 真正把新尺寸铺开：格距、视口、场景，以及镜头锚点。
@@ -795,8 +814,11 @@ class _PosterWallPageState extends State<PosterWallPage>
     } else if (oldViewport != null && oldCenter != newCenter) {
       // 只改窗口大小（最大化 / 拖边框）：格子尺寸不变，镜头原地不动的话原来
       // 居中的大卡就会被挤到左上角去，所以按视口中心差把整面墙挪回中间。
+      //
+      // 这里不 `_publishCamera()`：铺版也可能从 build 里同步发生（见
+      // [_ensureLayout]），那一刻发通知会撞 markNeedsBuild，而 `build` 开头
+      // 本来就 `setSilently`，同一帧就对齐了
       _camera.snapTo(oldCamera + oldCenter - newCenter);
-      _publishCamera();
     }
     // 视口变了，大卡可能被挤出 / 拉回画面：直接赋值，调用方会 setState。
     _grownOnScreen = _computeGrownOnScreen();
