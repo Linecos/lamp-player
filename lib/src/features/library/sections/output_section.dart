@@ -155,6 +155,7 @@ extension _OutputSection on _LibraryPageState {
       duration: _duration,
       playing: _isPlaying,
     );
+    _playingNotifier.value = _isPlaying;
     _nowPlaying.value = NowPlayingData(
       track: _currentTrack,
       isPlaying: _isPlaying,

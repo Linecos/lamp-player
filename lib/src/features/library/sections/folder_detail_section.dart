@@ -98,6 +98,7 @@ extension _FolderDetailSection on _LibraryPageState {
                   tracks: list,
                   storageKey: PageStorageKey<String>('tracks:folder-$folder'),
                   playingPath: _currentTrack?.path,
+                  playingListenable: _playingNotifier,
                   flashPath: _flashTrackPath,
                   onPlay: (Track track) => unawaited(_playFrom(list, track)),
                   onOpenAlbum: _openAlbumOf,

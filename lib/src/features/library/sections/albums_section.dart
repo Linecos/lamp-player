@@ -232,6 +232,7 @@ extension _AlbumsSection on _LibraryPageState {
                     'tracks:album:${group.key}',
                   ),
                   playingPath: _currentTrack?.path,
+                  playingListenable: _playingNotifier,
                   onPlay: (Track track) => unawaited(_playFrom(tracks, track)),
                   favoritePaths: _favoritePaths,
                   onToggleFavorite: (Track track) =>

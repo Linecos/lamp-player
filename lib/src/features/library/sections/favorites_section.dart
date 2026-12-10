@@ -216,6 +216,7 @@ extension _FavoritesSection on _LibraryPageState {
       tracks: visible,
       storageKey: const PageStorageKey<String>('tracks:favorites'),
       playingPath: _currentTrack?.path,
+      playingListenable: _playingNotifier,
       onPlay: (Track track) => unawaited(_playFrom(visible, track)),
       onOpenAlbum: _openAlbumOf,
       favoritePaths: _favoritePaths,

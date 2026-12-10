@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard;
 
@@ -64,6 +65,7 @@ class TrackListView extends StatefulWidget {
     required this.tracks,
     required this.onPlay,
     this.playingPath,
+    this.playingListenable,
     this.onRemove,
     this.favoritePaths = const <String>{},
     this.onToggleFavorite,
@@ -128,6 +130,10 @@ class TrackListView extends StatefulWidget {
   final List<Track> tracks;
   final ValueChanged<Track> onPlay;
   final String? playingPath;
+
+  /// 播放态：只决定跳动小柱动不动（暂停时那一行仍是当前曲目，高亮不变）。
+  /// 用 notifier 而不是布尔值——分区按版本缓存，暂停不会重建列表。
+  final ValueListenable<bool>? playingListenable;
 
   /// 滚动位置用的 key；不同分区传不同值，切页 / 重启后回到原位置。
   final Key? storageKey;
@@ -283,6 +289,7 @@ class _TrackListViewState extends State<TrackListView> {
       track: track,
       index: index,
       playing: track.path == playingPath,
+      playingListenable: widget.playingListenable,
       flash: track.path == widget.flashPath,
       showAlbum: showAlbum,
       selectionMode: selectionMode,
@@ -311,6 +318,7 @@ class _TrackRow extends StatelessWidget {
     required this.track,
     required this.index,
     required this.playing,
+    required this.playingListenable,
     required this.flash,
     required this.showAlbum,
     required this.onPlay,
@@ -331,6 +339,7 @@ class _TrackRow extends StatelessWidget {
   final Track track;
   final int index;
   final bool playing;
+  final ValueListenable<bool>? playingListenable;
 
   /// 刚被「定位」到的那一行：短暂强调一下，否则目标本来就在屏幕中间时毫无反馈
   final bool flash;
@@ -504,7 +513,11 @@ class _TrackRow extends StatelessWidget {
       width: 32,
       child: Center(
         child: playing
-            ? PlayingBars(size: 18, color: scheme.primary)
+            ? PlayingBars(
+                size: 18,
+                color: scheme.primary,
+                playingListenable: playingListenable,
+              )
             : Text(
                 '${index + 1}',
                 // 居中：右对齐时「1」左边空得比「14」多，扫一整列看着参差

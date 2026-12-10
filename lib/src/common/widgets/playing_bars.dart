@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// 正在播放的跳动小柱（四根竖条，居中对齐、上下一起长）。
@@ -9,21 +10,29 @@ import 'package:flutter/material.dart';
 /// 换成会呼吸的柱子之后一眼就认得出，而且只有当前那一行在动。
 ///
 /// 只用 [CustomPaint] + 一个 controller：每帧只标脏重绘，不触发布局，
-/// 滚动时挂几个也不心疼。
+/// 滚动时挂几个也不心疼。暂停时停在当前帧，不再循环重绘。
 class PlayingBars extends StatefulWidget {
   const PlayingBars({
     super.key,
     this.size = 18,
     this.color,
     this.active = true,
+    this.playingListenable,
   });
 
   /// 高度；宽度按柱子比例算（约 0.8 倍）
   final double size;
   final Color? color;
 
-  /// 暂停时传 false：柱子停在低位，也不再每帧重绘
+  /// 暂停时传 false：柱子停在当前帧不再重绘（画面与播放时一样，只是静止）
   final bool active;
+
+  /// 播放态来源。
+  ///
+  /// 列表分区按 `_stateVersion` 缓存，暂停 / 继续并不触发重建，光靠 [active]
+  /// 传布尔值会一直停在首次构建的取值上；列表面板因此改传这个 notifier，
+  /// 柱子自己监听、自己停，不必为了四根小柱子重建整页列表。
+  final ValueListenable<bool>? playingListenable;
 
   @override
   State<PlayingBars> createState() => _PlayingBarsState();
@@ -41,7 +50,8 @@ class _PlayingBarsState extends State<PlayingBars>
   );
 
   /// 真正该跳的时候：测试外 + 没暂停
-  bool get _running => _animate && widget.active;
+  bool get _running =>
+      _animate && widget.active && (widget.playingListenable?.value ?? true);
 
   late final AnimationController _controller = AnimationController(
     vsync: this,
@@ -51,27 +61,37 @@ class _PlayingBarsState extends State<PlayingBars>
   @override
   void initState() {
     super.initState();
-    if (_running) {
-      _controller.repeat();
-    }
+    widget.playingListenable?.addListener(_sync);
+    _sync();
   }
 
   @override
   void didUpdateWidget(covariant PlayingBars oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active == oldWidget.active) {
+    if (widget.playingListenable != oldWidget.playingListenable) {
+      oldWidget.playingListenable?.removeListener(_sync);
+      widget.playingListenable?.addListener(_sync);
+    }
+    _sync();
+  }
+
+  /// 该动就动，不该动就停在当前帧（不回 0，保持播放中的样子）
+  void _sync() {
+    if (!mounted) {
       return;
     }
     if (_running) {
-      _controller.repeat();
+      if (!_controller.isAnimating) {
+        _controller.repeat();
+      }
     } else {
       _controller.stop();
-      _controller.value = 0;
     }
   }
 
   @override
   void dispose() {
+    widget.playingListenable?.removeListener(_sync);
     _controller.dispose();
     super.dispose();
   }

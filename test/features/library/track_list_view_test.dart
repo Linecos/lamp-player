@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lamp_player/src/common/widgets/album_cover.dart';
@@ -15,6 +16,7 @@ Future<void> _pump(
   bool withFavorite = false,
   bool favored = false,
   String? playingPath,
+  bool isPlaying = false,
   double textScale = 1,
   ValueChanged<Track>? onRemove,
 }) async {
@@ -46,6 +48,7 @@ Future<void> _pump(
           ],
           onPlay: (Track _) {},
           playingPath: playingPath,
+          playingListenable: ValueNotifier<bool>(isPlaying),
           onRemove: onRemove,
           onToggleFavorite: withFavorite ? (Track _) {} : null,
           favoritePaths: favored ? <String>{'/music/夜航.mp3'} : const <String>{},
@@ -138,11 +141,24 @@ void main() {
   });
 
   testWidgets('正在播放那一行用跳动的柱子，不再用静态图标', (WidgetTester tester) async {
-    await _pump(tester, playingPath: '/music/夜航.mp3');
+    await _pump(tester, playingPath: '/music/夜航.mp3', isPlaying: true);
 
-    expect(find.byType(PlayingBars), findsOneWidget, reason: '只有当前那一行在动');
+    final PlayingBars bars = tester.widget<PlayingBars>(
+      find.byType(PlayingBars),
+    );
+    expect(bars.playingListenable?.value, isTrue, reason: '在放的时候才呼吸');
     // 序号被柱子顶掉了（封面回退图标里也有个 graphic_eq，这里不比图标）
     expect(find.text('1'), findsNothing);
+  });
+
+  testWidgets('暂停时当前那一行还是柱子，但柱子停住', (WidgetTester tester) async {
+    await _pump(tester, playingPath: '/music/夜航.mp3');
+
+    final PlayingBars bars = tester.widget<PlayingBars>(
+      find.byType(PlayingBars),
+    );
+    expect(bars.playingListenable?.value, isFalse, reason: '暂停了就不该再动');
+    expect(find.text('1'), findsNothing, reason: '当前曲目仍要靠柱子标出来');
   });
 
   testWidgets('没有正在播放的曲目时，每行都显示序号', (WidgetTester tester) async {
