@@ -6,6 +6,7 @@ import 'package:lamp_player/src/common/external_link.dart';
 import 'package:lamp_player/src/features/settings/about_dialog.dart';
 import 'package:lamp_player/src/features/settings/settings_view.dart';
 import 'package:lamp_player/src/theme/app_theme.dart';
+import 'package:lamp_player/src/theme/tokens.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _app(Widget home) => MaterialApp(
@@ -146,6 +147,56 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(LicensePage), findsOneWidget);
     expect(opened.length, 3, reason: '许可页不打开外部链接');
+  });
+
+  testWidgets('右上角那颗叉跟别的弹窗同一处、同一尺寸', (WidgetTester tester) async {
+    // 1400×900：比设计基准大，弹窗按 1.0 排，量出来的就是真值
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      _app(
+        Builder(
+          builder: (BuildContext context) => Center(
+            child: AppAboutDialog(openUrl: (String url) async => true),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final Rect dialog = tester.getRect(
+      find
+          .descendant(of: find.byType(Dialog), matching: find.byType(Material))
+          .first,
+    );
+    final Finder close = find.byTooltip('关闭');
+    final Rect icon = tester.getRect(
+      find.descendant(of: close, matching: find.byType(Icon)),
+    );
+
+    // 播放队列 / 修改封面那些弹窗里的叉：标题行内边距 Spacing.md / Spacing.sm，
+    // IconButton 的可点区域撑到 48、图标居中——图标中心正好落在
+    // 「内边距 + 24」的位置上。这里必须逐像素对上，不然一眼就看出是另一个弹窗
+    expect(
+      icon.center.dy - dialog.top,
+      closeTo(Spacing.md + 24, 1),
+      reason: '与标题行同一高度',
+    );
+    expect(
+      dialog.right - icon.center.dx,
+      closeTo(Spacing.sm + 24, 1),
+      reason: '右内边距一致',
+    );
+    expect(
+      tester
+          .widget<Icon>(find.descendant(of: close, matching: find.byType(Icon)))
+          .size,
+      20,
+      reason: '叉本身也是 20，不再是默认的 24',
+    );
   });
 
   test('弹窗按窗口比例缩放：基准以上 1.0，小窗按比例缩，0.75 兜底', () {

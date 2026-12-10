@@ -315,16 +315,19 @@ class _AppAboutDialogState extends State<AppAboutDialog> {
                 ),
               ),
             ),
-            // 与「修改封面 / 播放队列」那些弹窗一致：关闭在右上角
+            // 与「修改封面 / 播放队列」那些弹窗同一处、同一套尺寸：标题行右端的
             Positioned(
-              top: 6,
-              right: 6,
+              top: Spacing.md * s,
+              right: Spacing.sm * s,
               child: IconButton(
                 tooltip: '关闭',
-                iconSize: 20,
-                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.all(Spacing.xs * s),
+                constraints: BoxConstraints.tightFor(
+                  width: 40 * s,
+                  height: 40 * s,
+                ),
                 onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close),
+                icon: Icon(Icons.close, size: 20 * s),
               ),
             ),
           ],
