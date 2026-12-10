@@ -1736,4 +1736,132 @@ void main() {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('poster_wall_translation'), isFalse);
   });
+
+  testWidgets('点相邻的格子时旧卡也缩回、新卡从那一格长起来', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '同位曲目 $i', artist: '歌手 $i'),
+    ];
+
+    Future<void> open() async {
+      final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+      final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+        NowPlayingData(
+          track: tracks[2],
+          isPlaying: true,
+          position: 20,
+          duration: 180,
+          isAvailable: true,
+        ),
+      );
+      addTearDown(data.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(_seed),
+          home: PosterWallPage(
+            queue: queue,
+            data: data,
+            onTogglePlay: () async {},
+            onPrevious: () async {},
+            onNext: () async {},
+            onSeek: (_) {},
+            onPlayIndex: (_) {},
+            onOpenNowPlaying: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 800));
+    }
+
+    Future<void> tapTile(String key) async {
+      final TestGesture gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(ValueKey<String>(key))),
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.up();
+      await tester.pump();
+    }
+
+    // 0:0:1 放大后的 6×6 槽位和正在播放那张（0:0:2）重合，镜头原地不动：
+    // 换卡全靠两张卡——旧的缩回原位、新的从被点那一格长起来。
+    await open();
+    await tapTile('poster-tile-0:0:1');
+    expect(
+      find.byKey(const ValueKey<String>('poster-outgoing-card')),
+      findsOneWidget,
+      reason: '镜头不动时旧卡也要有退场，否则画面上就是「啪」地换了一张',
+    );
+    expect(
+      find.byKey(const ValueKey<String>('poster-play-this')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('点格换卡有放大动画，不是一帧到位', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '放大曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 20,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+
+    Rect card() =>
+        tester.getRect(find.byKey(const ValueKey<String>('poster-grown-card')));
+
+    final TestGesture gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const ValueKey<String>('poster-tile-0:0:6'))),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    final Rect midway = card();
+    await tester.pump(const Duration(milliseconds: 700));
+    final Rect settled = card();
+
+    expect(
+      midway.width,
+      lessThan(settled.width * 0.9),
+      reason: '刚点下去那一帧应该还是小格大小，不是直接铺成 6×6',
+    );
+    expect(settled.width, closeTo(599.5, 0.5));
+  });
 }

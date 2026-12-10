@@ -158,6 +158,10 @@ class _PosterWallPageState extends State<PosterWallPage>
   /// 换卡时大卡从哪张格子长出来；null 表示直接落在目标位置。
   Rect? _growFromRect;
 
+  /// 每次点格子换卡 +1：目标位置和上一次重合（同一块里两格共用一个 6×6 槽位）
+  /// 时靠它让大卡照样播一段「原地长起来」的动画。
+  int _growToken = 0;
+
   /// 鼠标停在哪一格。用 notifier 单独驱动一层描边：hover 每跨一格就
   /// 重建整页的话，大卡里的歌词和进度也会跟着重排一遍。
   final ValueNotifier<PosterWallSlot?> _hoverNotifier =
@@ -1108,17 +1112,18 @@ class _PosterWallPageState extends State<PosterWallPage>
     }
     hangMark('海报墙：换卡 ${tile.song + 1}');
     _cursorSlot = tile.slot;
+    final PosterWallScene next = scene.withGrown(tile.slot);
+    final Offset target = next.centerTarget(tile.slot, viewport);
     if (_grown != null) {
       _startOutgoing(scene, _grown!);
     }
-    final PosterWallScene next = scene.withGrown(tile.slot);
-    final Rect from = tile.rect;
     setState(() {
       _grown = tile.slot;
-      _growFromRect = from;
+      _growFromRect = tile.rect;
       _scene = next;
+      _growToken += 1;
     });
-    _camera.animateTo(next.centerTarget(tile.slot, viewport));
+    _camera.animateTo(target);
     _ensureTicking();
     _scheduleCoverPrecache();
   }
@@ -1826,6 +1831,7 @@ class _PosterWallPageState extends State<PosterWallPage>
                                             waveCamera: _waveCamera,
                                             pitch: scene.metrics.pitch,
                                             layoutEpoch: _layoutEpoch,
+                                            growToken: _growToken,
                                             radius: scene.metrics.radiusGrown,
                                             content: child!,
                                           ),
@@ -2063,6 +2069,7 @@ class _GrownCardLayer extends StatefulWidget {
     required this.waveCamera,
     required this.pitch,
     required this.layoutEpoch,
+    required this.growToken,
     required this.radius,
     required this.content,
   });
@@ -2076,6 +2083,9 @@ class _GrownCardLayer extends StatefulWidget {
   final Offset waveCamera;
   final double pitch;
   final int layoutEpoch;
+
+  /// 每次点格子换卡 +1：目标位置没变时也照样播一段「原地长起来」。
+  final int growToken;
   final double radius;
   final Widget content;
 
@@ -2122,6 +2132,11 @@ class _GrownCardLayerState extends State<_GrownCardLayer>
       _move.stop();
       _from = _to = widget.tile.rect;
       _move.value = 1;
+    } else if (oldWidget.growToken != widget.growToken) {
+      // 点了新的一格：位置可能和上一张重合，也要播一遍长大
+      _from = widget.fromRect;
+      _to = widget.tile.rect;
+      _move.forward(from: 0);
     } else if (oldWidget.tile.rect != widget.tile.rect ||
         oldWidget.fromRect != widget.fromRect) {
       _from = widget.fromRect;
@@ -2154,12 +2169,17 @@ class _GrownCardLayerState extends State<_GrownCardLayer>
       animation: _move,
       builder: (BuildContext context, Widget? child) {
         final Rect rect = _rect;
+        // 原位换卡（新槽位和上一张重合）时没有矩形可插值，用一点缩放交代
+        // 「换成了这张」；正常长大时矩形本身已经在变，不再叠缩放。
+        final double pop = _from == _to
+            ? 0.94 + 0.06 * _grow.transform(_move.value)
+            : 1;
         return Positioned(
           left: rect.left - widget.camera.dx,
           top: rect.top - widget.camera.dy,
           width: rect.width,
           height: rect.height,
-          child: child!,
+          child: pop == 1 ? child! : Transform.scale(scale: pop, child: child),
         );
       },
       // 一帧只换一个矩形；卡本体是同一个元素，外面套自己的重绘边界。
