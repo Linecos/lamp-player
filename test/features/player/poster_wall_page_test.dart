@@ -191,6 +191,7 @@ void main() {
     addTearDown(data.dispose);
 
     int played = -1;
+    int playNext = -1;
     int opened = 0;
     int toggled = 0;
 
@@ -205,6 +206,7 @@ void main() {
           onNext: () async {},
           onSeek: (_) {},
           onPlayIndex: (int index) => played = index,
+          onPlayNextIndex: (int index) => playNext = index,
           onOpenNowPlaying: () => opened += 1,
           lyricsOf: _lyricSheet,
         ),
@@ -235,7 +237,7 @@ void main() {
     await tester.pump();
     expect(opened, 1);
 
-    // 点另一格：放大成非当前曲目卡，再点“播放这首”。
+    // 点另一格：放大成非当前曲目卡，卡底是「播放」+「下一首播放」。
     final Finder tile = find.byWidgetPredicate(
       (Widget widget) =>
           widget.key is ValueKey<String> &&
@@ -256,6 +258,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('poster-play-this')));
     await tester.pump();
     expect(played, isNonNegative);
+
+    await tester.tap(find.byKey(const ValueKey<String>('poster-play-next')));
+    await tester.pump();
+    expect(playNext, played, reason: '下一首播放拿到的也是这一首的下标');
   });
 
   testWidgets('海报墙设置可以调染色、视角、关灯、序号和跟随', (WidgetTester tester) async {
@@ -791,7 +797,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 800));
 
-    expect(find.text('正在播放·3'), findsOneWidget);
+    expect(find.text('正在播放 · 3'), findsOneWidget);
     expect(find.text('正在播放'), findsNothing, reason: '后面一定要带序号');
 
     final Rect box = tester.getRect(
@@ -801,6 +807,84 @@ void main() {
       find.byKey(const ValueKey<String>('poster-current-badge')),
     );
     expect(badge.left - box.left, closeTo(badge.top - box.top, 0.5));
+  });
+
+  testWidgets('正在播放的标签和序号标签同高同位置', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '标签曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 10,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+
+    final Finder card = find.byKey(const ValueKey<String>('poster-grown-card'));
+    final Rect cardRect = tester.getRect(card);
+    final Rect current = tester.getRect(
+      find.byKey(const ValueKey<String>('poster-current-badge')),
+    );
+
+    // 点一格换成序号卡
+    final Finder tile = find.byWidgetPredicate(
+      (Widget widget) =>
+          widget.key is ValueKey<String> &&
+          (widget.key! as ValueKey<String>).value.startsWith(
+            'poster-tile-0:0:',
+          ) &&
+          (widget.key! as ValueKey<String>).value != 'poster-tile-0:0:2',
+    );
+    await tester.tap(tile.first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    final Rect index = tester.getRect(
+      find.byKey(const ValueKey<String>('poster-index-badge')),
+    );
+    final Rect cardRect2 = tester.getRect(card);
+
+    expect(index.height, closeTo(current.height, 0.5), reason: '两种标签要一样高');
+    expect(
+      index.left - cardRect2.left,
+      closeTo(current.left - cardRect.left, 0.5),
+      reason: '左边距要一致',
+    );
+    expect(
+      index.top - cardRect2.top,
+      closeTo(current.top - cardRect.top, 0.5),
+      reason: '上边距要一致',
+    );
   });
 
   testWidgets('静止五秒后角上的控件淡出，鼠标一动就回来；换歌不算操作', (WidgetTester tester) async {

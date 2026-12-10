@@ -661,6 +661,12 @@ extension _PlaybackSection on _LibraryPageState {
               onNext: () => _next(),
               onSeek: (double seconds) => unawaited(_onSeekEnd(seconds)),
               onPlayIndex: _playQueueIndex,
+              onPlayNextIndex: (int index) {
+                if (index < 0 || index >= _queue.length) {
+                  return;
+                }
+                _playNext(_queue.tracks[index]);
+              },
               onOpenNowPlaying: () => unawaited(_openNowPlaying()),
               // 整个时间轴给墙：歌词是异步读的，卡片不会为它重建，
               // 每 250ms 的进度 tick 里现取一次

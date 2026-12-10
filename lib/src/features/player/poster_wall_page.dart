@@ -17,6 +17,7 @@ import '../../common/formatters/duration.dart';
 import '../../common/hang_log.dart';
 import '../../common/memory_log.dart';
 import '../../common/widgets/album_cover.dart';
+import '../../common/widgets/playing_bars.dart';
 import '../../rust/api/lyrics.dart' as lyrics_api;
 import '../../rust/api/model.dart';
 import '../../theme/tokens.dart';
@@ -42,6 +43,7 @@ class PosterWallPage extends StatefulWidget {
     required this.onNext,
     required this.onSeek,
     required this.onPlayIndex,
+    this.onPlayNextIndex,
     required this.onOpenNowPlaying,
     this.lyricsOf,
     this.lyricFontFamily,
@@ -56,6 +58,9 @@ class PosterWallPage extends StatefulWidget {
   final Future<void> Function() onNext;
   final ValueChanged<double> onSeek;
   final ValueChanged<int> onPlayIndex;
+
+  /// 「下一首播放」：把这一首插到当前曲目后面；为空时不显示这个按钮。
+  final ValueChanged<int>? onPlayNextIndex;
   final VoidCallback onOpenNowPlaying;
 
   /// 当前曲目的歌词（整份时间轴）。
@@ -1751,6 +1756,7 @@ class _PosterWallPageState extends State<PosterWallPage>
                                     onNext: widget.onNext,
                                     onSeek: widget.onSeek,
                                     onPlayIndex: widget.onPlayIndex,
+                                    onPlayNextIndex: widget.onPlayNextIndex,
                                     onOpenNowPlaying: widget.onOpenNowPlaying,
                                     onCover: _trackCover,
                                   ),
@@ -2608,6 +2614,7 @@ class _GrownPosterCard extends StatelessWidget {
     required this.onNext,
     required this.onSeek,
     required this.onPlayIndex,
+    this.onPlayNextIndex,
     required this.onOpenNowPlaying,
     this.lyricFontFamily,
     this.showTranslation = true,
@@ -2627,6 +2634,7 @@ class _GrownPosterCard extends StatelessWidget {
   final Future<void> Function() onNext;
   final ValueChanged<double> onSeek;
   final ValueChanged<int> onPlayIndex;
+  final ValueChanged<int>? onPlayNextIndex;
   final VoidCallback onOpenNowPlaying;
   final ValueChanged<ImageProvider<Object>>? onCover;
 
@@ -2642,6 +2650,9 @@ class _GrownPosterCard extends StatelessWidget {
         total: total,
         onCover: onCover,
         onPlay: () => onPlayIndex(index),
+        onPlayNext: onPlayNextIndex == null
+            ? null
+            : () => onPlayNextIndex!(index),
       );
     }
     return _CurrentCard(
@@ -3344,11 +3355,7 @@ class _CurrentCard extends StatelessWidget {
         );
         final bool veryCompact = card < 340;
         final bool compact = card < 460;
-        final double padding = veryCompact
-            ? Spacing.sm
-            : compact
-            ? Spacing.md
-            : Spacing.lg;
+        final double padding = _cardPadding(card);
         final double titleSize = veryCompact
             ? 18
             : compact
@@ -3402,22 +3409,16 @@ class _CurrentCard extends StatelessWidget {
                     // 因为右边那颗 40 的图标按钮往下让出十来像素）
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Container(
-                        key: const ValueKey<String>('poster-current-badge'),
-                        padding: EdgeInsets.symmetric(
-                          horizontal: veryCompact ? 8 : Spacing.sm,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.primary,
-                          borderRadius: BorderRadius.circular(Radii.pill),
-                        ),
-                        child: Text(
-                          index >= 0 ? '正在播放·${index + 1}' : '正在播放',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onPrimary,
-                            fontSize: veryCompact ? 9 : null,
-                            fontWeight: FontWeight.w700,
+                      _live(
+                        (NowPlayingData now) => _CardBadge(
+                          key: const ValueKey<String>('poster-current-badge'),
+                          text: index >= 0 ? '正在播放 · ${index + 1}' : '正在播放',
+                          background: theme.colorScheme.primaryContainer,
+                          foreground: theme.colorScheme.onPrimaryContainer,
+                          leading: PlayingBars(
+                            size: 12,
+                            color: theme.colorScheme.onPrimaryContainer,
+                            active: now.isPlaying,
                           ),
                         ),
                       ),
@@ -3593,6 +3594,7 @@ class _QueueCard extends StatelessWidget {
     required this.index,
     required this.total,
     required this.onPlay,
+    this.onPlayNext,
     this.onCover,
   });
 
@@ -3600,6 +3602,9 @@ class _QueueCard extends StatelessWidget {
   final int index;
   final int total;
   final VoidCallback onPlay;
+
+  /// 「下一首播放」；为空时只留一个「播放」按钮。
+  final VoidCallback? onPlayNext;
   final ValueChanged<ImageProvider<Object>>? onCover;
 
   @override
@@ -3607,84 +3612,124 @@ class _QueueCard extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
     final String artist = trackArtist(track);
-    return Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        _CoverFill(
-          path: track.coverPath,
-          label: track.title,
-          animateOnChange: true,
-          onProvider: onCover,
-        ),
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: <Color>[Color(0x33000000), Color(0xF2000000)],
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        // 0.5× 视角时放大卡只有 300 上下，两个胶囊得收字号和内边距才排得开。
+        // 按钮 44 高、14 号粗体；窄卡靠 4:6 分宽让开，
+        // 不再单独缩字号。
+        const double labelSize = 14;
+        return Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            _CoverFill(
+              path: track.coverPath,
+              label: track.title,
+              animateOnChange: true,
+              onProvider: onCover,
             ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(Spacing.lg),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 3,
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[Color(0x33000000), Color(0xF2000000)],
                 ),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(Radii.pill),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.all(
+                _cardPadding(
+                  math.min(constraints.maxWidth, constraints.maxHeight),
                 ),
-                child: Text(
-                  '${index + 1}'.padLeft(2, '0'),
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: scheme.onSurface,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const <FontFeature>[
-                      FontFeature.tabularFigures(),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  _CardBadge(
+                    key: const ValueKey<String>('poster-index-badge'),
+                    text: '${index + 1}'.padLeft(2, '0'),
+                    background: scheme.surface.withValues(alpha: 0.62),
+                    foreground: scheme.onSurface,
+                  ),
+                  const Spacer(),
+                  Text(
+                    track.title,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 28,
+                      height: 1.12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  if (artist.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: Spacing.xxs),
+                    Text(
+                      artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.72),
+                        fontSize: 14,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: Spacing.lg),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        // 「播放」两个字，「下一首播放」五个字：按 4:6 分，
+                        // 窄卡时右边才不会被省略号截掉。
+                        flex: 4,
+                        child: FilledButton.icon(
+                          key: const ValueKey<String>('poster-play-this'),
+                          onPressed: onPlay,
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            minimumSize: const Size(0, 44),
+                            textStyle: const TextStyle(
+                              fontSize: labelSize,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                          label: const Text('播放'),
+                        ),
+                      ),
+                      if (onPlayNext != null) ...<Widget>[
+                        const SizedBox(width: Spacing.sm),
+                        Expanded(
+                          flex: 6,
+                          child: FilledButton.tonal(
+                            key: const ValueKey<String>('poster-play-next'),
+                            onPressed: onPlayNext,
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                              ),
+                              minimumSize: const Size(0, 44),
+                              textStyle: const TextStyle(
+                                fontSize: labelSize,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            child: const Text(
+                              '下一首播放',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
-                ),
+                ],
               ),
-              const Spacer(),
-              Text(
-                track.title,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 28,
-                  height: 1.12,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              if (artist.isNotEmpty) ...<Widget>[
-                const SizedBox(height: Spacing.xxs),
-                Text(
-                  artist,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.72),
-                    fontSize: 14,
-                  ),
-                ),
-              ],
-              const SizedBox(height: Spacing.lg),
-              FilledButton.icon(
-                key: const ValueKey<String>('poster-play-this'),
-                onPressed: onPlay,
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: const Text('播放这首'),
-              ),
-            ],
-          ),
-        ),
-      ],
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -3780,6 +3825,68 @@ class _OutgoingGrown {
   final Rect from;
   final Rect to;
   final double radius;
+}
+
+/// 卡片内边距：正在播放卡和队列卡共用同一套，左上角的标签才会落在同一位置。
+double _cardPadding(double card) {
+  if (card < 340) {
+    return Spacing.sm;
+  }
+  if (card < 460) {
+    return Spacing.md;
+  }
+  return Spacing.lg;
+}
+
+/// 卡片左上角的小标签：正在播放写「正在播放·N」，别的卡写序号。
+///
+/// 两种卡的尺寸差很多（6×6 对 3×3），标签要是跟着各自的字号走，并排一看
+/// 大小就不一样。这里把内边距、字号、圆角、数字宽度都定死。
+class _CardBadge extends StatelessWidget {
+  const _CardBadge({
+    super.key,
+    required this.text,
+    required this.background,
+    required this.foreground,
+    this.leading,
+  });
+
+  final String text;
+  final Color background;
+  final Color foreground;
+  final Widget? leading;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Container(
+      constraints: const BoxConstraints(minHeight: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (leading != null) ...<Widget>[leading!, const SizedBox(width: 7)],
+          Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: foreground,
+              fontSize: 11.5,
+              height: 14 / 11.5,
+              letterSpacing: 0.46,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// 墙面底色：主题色的两团椭圆光晕（右下 secondaryContainer、左上 primary）。
