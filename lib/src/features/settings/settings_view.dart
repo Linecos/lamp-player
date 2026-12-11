@@ -1630,6 +1630,7 @@ class _AccentColorRow extends StatelessWidget implements SettingsSearchable {
           // Theme 上；少一条依赖就少一次「树在拆时被叫醒」的机会
           final ThemeController current = ThemeScope.readOf(inner)!;
           return AlertDialog(
+            key: const ValueKey<String>('custom-seed-dialog'),
             titlePadding: const EdgeInsets.fromLTRB(
               Spacing.lg,
               Spacing.md,
@@ -1651,18 +1652,12 @@ class _AccentColorRow extends StatelessWidget implements SettingsSearchable {
               Spacing.lg,
               Spacing.sm,
               Spacing.lg,
-              0,
+              Spacing.lg,
             ),
             content: SizedBox(
               width: 320,
               child: _CustomSeedPicker(controller: current),
             ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(inner).pop(),
-                child: const Text('完成'),
-              ),
-            ],
           );
         },
       ),
@@ -2146,7 +2141,7 @@ class _CustomSeedPickerState extends State<_CustomSeedPicker> {
     );
   }
 
-  /// 色块 + 十六进制输入 + 「默认」
+  /// 色块 + 十六进制输入 + 「恢复默认」
   Widget _hexRow(BuildContext context, HSVColor hsv) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
@@ -2173,15 +2168,18 @@ class _CustomSeedPickerState extends State<_CustomSeedPicker> {
             textCapitalization: TextCapitalization.characters,
             decoration: InputDecoration(
               isDense: true,
-              prefixIcon: const Icon(Icons.tag, size: 14),
-              prefixIconConstraints: const BoxConstraints(
-                minWidth: 22,
-                minHeight: 22,
+              // 用 prefixText 而不是前缀图标：图标有 22px 的固定占位，
+              // 「#」会被顶到离边框老远，看着不平衡
+              prefixText: '#',
+              prefixStyle: theme.textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
               ),
               hintText: 'RRGGBB',
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: Spacing.xs,
-                vertical: Spacing.sm,
+              contentPadding: const EdgeInsets.fromLTRB(
+                10,
+                Spacing.sm,
+                10,
+                Spacing.sm,
               ),
               // 颜色码不合法时只把边框染红：用 errorText 会多撑一行，
               // 弹窗高度跟着跳
@@ -2200,10 +2198,13 @@ class _CustomSeedPickerState extends State<_CustomSeedPicker> {
           ),
         ),
         const Spacer(),
-        TextButton(
+        // 及时生效的弹窗不需要「完成」；「默认」也不占一行文字，收成一枚图标
+        IconButton(
           key: const ValueKey<String>('custom-seed-reset'),
+          tooltip: '恢复默认色',
           onPressed: () => _commit(HSVColor.fromColor(AppTheme.defaultSeed)),
-          child: const Text('默认'),
+          icon: const Icon(Icons.restart_alt, size: 20),
+          visualDensity: VisualDensity.compact,
         ),
       ],
     );

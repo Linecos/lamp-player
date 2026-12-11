@@ -1356,15 +1356,14 @@ void main() {
     await tester.pumpAndSettle();
 
     // AlertDialog 的 content 是有界高度：Column 一旦用 max 就会把弹窗撑满，
-    // 中间留一大片空白。这里卡住「取色区最后一行到底部按钮」的间距
-    final Rect lastRow = tester.getRect(
-      find.byKey(const ValueKey<String>('custom-seed-hex')),
-    );
-    final Rect done = tester.getRect(find.text('完成').last);
+    // 中间留一大片空白。取色弹窗及时生效，底部不该再有一行「完成」
     expect(
-      done.top - lastRow.bottom,
-      lessThan(90),
-      reason: '最后一行与底部按钮之间不该有大片空白',
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('custom-seed-dialog')),
+        matching: find.text('完成'),
+      ),
+      findsNothing,
+      reason: '改动即时生效，不需要「完成」键',
     );
 
     // 拖动中不推主题：每次 setSeedColor 都会触发 200ms 主题过渡动画，
