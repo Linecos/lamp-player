@@ -545,6 +545,14 @@ class _CoverImageState extends State<_CoverImage> {
   /// 到点没有：false 时根本不建 `Image`，也就不会有解码
   bool _ready = false;
 
+  /// 至少已经有一份解码结果画出来过。
+  ///
+  /// 之后换解码档（海报墙 Ctrl+滚轮缩放、窗口变大）时不能再走「首帧淡入」：
+  /// 新档的 `frame` 一开始是 null，`frameBuilder` 会把 opacity 拉到 0，整格
+  /// 封面闪空一下——即使 `gaplessPlayback` 把旧帧垫在下面，也被这层透明度
+  /// 一起抹掉了。
+  bool _shownOnce = false;
+
   /// 还没跑过第一次判定：`Scrollable.maybeOf` 要建立依赖，得等 initState 走完
   bool _needsRefresh = true;
 
@@ -589,6 +597,7 @@ class _CoverImageState extends State<_CoverImage> {
     _delay?.cancel();
     _delay = null;
     _ready = false;
+    _shownOnce = false;
     final ImageProvider? previous = _provider;
     _provider = null;
     final ImageProvider provider = _providerFor();
@@ -618,6 +627,28 @@ class _CoverImageState extends State<_CoverImage> {
     });
   }
 
+  /// 只换了显示尺寸带来的解码档（缩放、窗口变大、格子重排换了尺寸）：
+  /// **不清画面、不 evict 旧档、不走首帧淡入**。
+  ///
+  /// 走 [_refresh] 的话 `_ready` 会先清空、大图还要把旧档从缓存里摘掉，
+  /// 海报墙整墙一起换档时就是一片「封面闪一下再出来」。这里直接换 provider，
+  /// 旧帧由 `Image` 的 `gaplessPlayback` 顶着，新档解好原地替上来；
+  /// 旧档留在缓存里，缩回去立刻命中。
+  void _refreshResize() {
+    if (!_exists) {
+      return;
+    }
+    final ImageProvider provider = _providerFor();
+    if (provider == _provider) {
+      return;
+    }
+    _delay?.cancel();
+    _delay = null;
+    _provider = provider;
+    _ready = true;
+    widget.onProvider?.call(provider);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -637,13 +668,14 @@ class _CoverImageState extends State<_CoverImage> {
   @override
   void didUpdateWidget(_CoverImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final bool changed =
-        oldWidget.file.path != widget.file.path ||
-        oldWidget.cacheWidth != widget.cacheWidth ||
-        oldWidget.size != widget.size;
-    if (changed) {
+    if (oldWidget.file.path != widget.file.path) {
       _exists = _resolveExists();
       _refresh();
+      return;
+    }
+    if (oldWidget.cacheWidth != widget.cacheWidth ||
+        oldWidget.size != widget.size) {
+      _refreshResize();
     }
   }
 
@@ -676,7 +708,12 @@ class _CoverImageState extends State<_CoverImage> {
             int? frame,
             bool wasSynchronouslyLoaded,
           ) {
-            if (!widget.fadeInOnLoad || wasSynchronouslyLoaded) {
+            // 已经画过一张了（换档）：直接画，`gaplessPlayback` 让旧帧顶着
+            final bool hadFrame = _shownOnce;
+            if (frame != null || wasSynchronouslyLoaded) {
+              _shownOnce = true;
+            }
+            if (!widget.fadeInOnLoad || wasSynchronouslyLoaded || hadFrame) {
               return child;
             }
             return AnimatedOpacity(

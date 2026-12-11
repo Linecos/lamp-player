@@ -265,4 +265,41 @@ void main() {
       reason: '列表小图留着：回滚时零成本，40MB 上限也装得下',
     );
   });
+
+  testWidgets('缩放换解码档时直接换 provider，不退回占位', (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final String path = await _writePng(tester);
+    addTearDown(() {
+      try {
+        File(path).deleteSync();
+      } on FileSystemException {
+        // 引擎可能还攥着句柄；临时目录里留一张 8×8 的 png 无所谓
+      }
+    });
+
+    await tester.pumpWidget(
+      _wrap(AlbumCover(path: path, size: 240, fadeInOnLoad: true)),
+    );
+    await tester.pumpAndSettle();
+    final int first = _decodeWidth(tester);
+
+    // 海报墙 Ctrl+滚轮换档：这一帧新档还没解出来，但画面不能退回占位
+    await tester.pumpWidget(
+      _wrap(AlbumCover(path: path, size: 620, fadeInOnLoad: true)),
+    );
+    await tester.pump();
+
+    expect(find.byType(Image), findsOneWidget, reason: '换档那一帧不能退回占位色块');
+    expect(
+      _decodeWidth(tester),
+      greaterThan(first),
+      reason: 'provider 已经切到新档，旧帧由 gaplessPlayback 顶着',
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    imageCache.clear();
+    imageCache.clearLiveImages();
+  });
 }
