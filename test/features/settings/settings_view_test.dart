@@ -831,6 +831,48 @@ void main() {
     expect(controller.seedColor, AppTheme.defaultSeed);
   });
 
+  testWidgets('选中色卡上的勾用的是卡片底色，不是近黑的 surface', (WidgetTester tester) async {
+    tester.view.physicalSize = canvas;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ThemeController controller = ThemeController();
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: controller,
+        builder: (BuildContext context, Widget? child) => ThemeScope(
+          controller: controller,
+          child: MaterialApp(
+            theme: AppTheme.dark(controller.effectiveSeed),
+            home: child,
+          ),
+        ),
+        child: const Scaffold(body: SettingsView()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await reveal(tester, find.text('强调色'));
+    await tester.tap(find.text('强调色'));
+    await tester.pumpAndSettle();
+
+    final Finder check = find.byKey(const ValueKey<String>('seed-card-check'));
+    expect(check, findsOneWidget, reason: '总有一张色卡是选中的');
+
+    final Container badge = tester.widget<Container>(check);
+    final BoxDecoration decoration = badge.decoration! as BoxDecoration;
+    final Border border = decoration.border! as Border;
+    final ColorScheme scheme = Theme.of(tester.element(check)).colorScheme;
+
+    expect(
+      border.top.color,
+      scheme.secondaryContainer,
+      reason: '这圈缝要从选中卡的底色里抠，深色下才算干净',
+    );
+    expect(border.top.color, isNot(scheme.surface));
+  });
+
   testWidgets('配色与取色弹窗右上角有关闭按钮', (WidgetTester tester) async {
     tester.view.physicalSize = canvas;
     tester.view.devicePixelRatio = 1;

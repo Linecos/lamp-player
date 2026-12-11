@@ -1736,7 +1736,11 @@ class _SeedCard extends StatelessWidget {
               : null,
           child: AspectRatio(
             aspectRatio: 1,
+            // 选中角标往外骑了 2px，Stack 默认按方形边界裁——圆形的勾会被
+            // 削出一个直角。这里不裁，交给外面 Material 的圆角去收（角标整个
+            // 落在圆角矩形里，实际不会被切）
             child: Stack(
+              clipBehavior: Clip.none,
               children: <Widget>[
                 Positioned.fill(
                   child: preview != null
@@ -1765,12 +1769,16 @@ class _SeedCard extends StatelessWidget {
                     top: -2,
                     right: -2,
                     child: Container(
+                      key: const ValueKey<String>('seed-card-check'),
                       width: 20,
                       height: 20,
                       decoration: BoxDecoration(
                         color: scheme.primary,
                         shape: BoxShape.circle,
-                        border: Border.all(color: scheme.surface, width: 2),
+                        border: Border.all(
+                          color: scheme.secondaryContainer,
+                          width: 2,
+                        ),
                       ),
                       child: Icon(
                         Icons.check,
@@ -2006,6 +2014,7 @@ class _CustomSeedPickerState extends State<_CustomSeedPicker> {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     // AlertDialog 给的 content 约束是有界高度，Column 默认 mainAxisSize.max
     // 会把弹窗撑到满高、中间留一大片空白
     return Column(
@@ -2038,11 +2047,21 @@ class _CustomSeedPickerState extends State<_CustomSeedPicker> {
                     _preview(_fromField(details.localPosition, size)),
                 onPanEnd: (DragEndDetails _) => _commit(_hsv.value),
                 onPanCancel: () => _commit(_hsv.value),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(Radii.sm),
-                  child: CustomPaint(
-                    painter: _FieldPainter(_hsv),
-                    size: Size.infinite,
+                child: DecoratedBox(
+                  // 最外一圈细描边：ClipRRect 的抗锯齿会在边缘和弹窗底色混
+                  // 出 1px 亮线（浅色主题下尤其明显），描边压住它，顺便和
+                  // 上面那条色相滑杆统一
+                  position: DecorationPosition.foreground,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(Radii.sm),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(Radii.sm),
+                    child: CustomPaint(
+                      painter: _FieldPainter(_hsv),
+                      size: Size.infinite,
+                    ),
                   ),
                 ),
               );
