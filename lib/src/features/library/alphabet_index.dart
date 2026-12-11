@@ -140,7 +140,12 @@ class AlphabetGridMetrics {
     required this.mainAxisSpacing,
     required this.headerExtent,
     required this.topPadding,
+    this.columns,
   });
+
+  /// 强制列数：侧栏动画期间终态列数已经定了，中途宽度还没到位，按宽度重新
+  /// 取整会算回旧列数（卡片宽度就会在第一帧跳一下）
+  final int? columns;
 
   /// 网格可用的横向宽度（已扣掉字母导航预留的那一条）
   final double viewportWidth;
@@ -161,6 +166,7 @@ class AlphabetGridMetrics {
   final double topPadding;
 
   int get crossAxisCount =>
+      columns ??
       math.max(1, (viewportWidth / (tileWidth + crossAxisSpacing)).ceil());
 
   double get childCrossAxisExtent =>

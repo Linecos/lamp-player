@@ -74,10 +74,10 @@ void main() {
     }
   });
 
-  testWidgets('列数会变的窗口，卡片在第一帧就换成终态几何', (WidgetTester tester) async {
-    // 1280 宽：展开 5 列、收起 6 列。换列只能发生一次——放在动画中途会把卡片
-    // 一次性缩掉二十多像素（实测 170.8 → 140.9），所以这里选择在起始那一帧换掉，
-    // 之后整段动画只做「把地方让出来」，卡片不再动。
+  testWidgets('列数会变的窗口，卡片尺寸跟着侧栏连续缩放到终态', (WidgetTester tester) async {
+    // 1280 宽：展开 5 列、收起 6 列。换列只能发生一次，但卡片宽度可以从原尺寸
+    // 连续缩到终态——以前是在起始那一帧直接换（144 → 136.7），观感是「先原地
+    // 缩一下，再等侧栏走完」，现在第一帧保持原样，整段动画跟着侧栏一起变。
     await pumpLibrary(
       tester,
       tracks: _albums(),
@@ -89,13 +89,31 @@ void main() {
     await tester.tap(find.byTooltip('收起导航栏'));
     await tester.pump();
     final double first = _coverWidth(tester);
-    expect(first, lessThan(before - 4), reason: '列数变了，第一帧就该是终态列宽');
+    expect(first, closeTo(before, 0.5), reason: '第一帧不该先把卡片缩到终态');
 
+    final List<double> widths = <double>[];
+    for (int i = 0; i < 14; i += 1) {
+      await tester.pump(const Duration(milliseconds: 16));
+      widths.add(_coverWidth(tester));
+    }
     await tester.pumpAndSettle();
-    expect(
-      _coverWidth(tester),
-      closeTo(first, 0.5),
-      reason: '换成终态之后，动画期间不该再来回变',
-    );
+    final double end = _coverWidth(tester);
+
+    expect(end, lessThan(before - 4), reason: '换列之后列宽确实变窄');
+    double previous = before;
+    for (final double width in widths) {
+      expect(
+        (width - previous).abs(),
+        lessThan((before - end) * 0.5),
+        reason: '单帧变化过大，还是跳变而不是连续缩放',
+      );
+      expect(
+        width,
+        lessThanOrEqualTo(previous + 0.5),
+        reason: '收起时只该一路变窄（首帧有不到半像素的口径误差）',
+      );
+      previous = width;
+    }
+    expect(widths.last, closeTo(end, 1), reason: '动画结束时停在终态列宽');
   });
 }

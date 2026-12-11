@@ -247,8 +247,31 @@ class _AnchorScrollPosition extends SmoothScrollPosition {
   }
 }
 
-class _AlphabetGridViewState<T> extends State<AlphabetGridView<T>> {
+class _AlphabetGridViewState<T> extends State<AlphabetGridView<T>>
+    with SingleTickerProviderStateMixin {
   final _AnchorScrollController _controller = _AnchorScrollController();
+
+  /// 侧栏开关、且两种终态列数不同时，让卡片尺寸也走完这段动画。
+  ///
+  /// 列数一变，卡片宽度只能一次性换（列宽对宽度是分段线性的，没有连续的中间
+  /// 态）。以前是在点下去那一帧直接换成终态，观感是「卡片先原地缩一下，然后
+  /// 才跟着侧栏往左走」两段动作。这里改成：第一帧保持原尺寸，整段动画里按侧栏
+  /// 同一条曲线（180ms `easeInOutCubic`）连续缩放到终态，和侧栏一起进退。
+  late final AnimationController _resize = AnimationController(
+    vsync: this,
+    duration: LibraryRail.animationDuration,
+  );
+
+  /// 动画起点用的整宽（见 [_fitToPlan] 的 `width`）与终态列数
+  double _resizeFrom = 0;
+  int _resizeColumns = 1;
+
+  /// 上一次实际排布用的整宽与列数：起动画时按它反推「现在卡片多宽」
+  double? _laidOutWidth;
+  int? _laidOutColumns;
+
+  /// 上一次 build 时侧栏展开与否：变化说明用户刚点了开关
+  bool? _lastRailExpanded;
 
   List<AlphabetBucket<T>>? _buckets;
   List<T>? _bucketsFor;
@@ -273,11 +296,53 @@ class _AlphabetGridViewState<T> extends State<AlphabetGridView<T>> {
   List<double> _lastSectionOffsets = const <double>[];
   List<int> _lastCounts = const <int>[];
 
+  /// 起动画时会在 build 里把控制器归零，那一下的 listener 不能再 setState
+  bool _inBuild = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resize.addListener(_onResizeTick);
+  }
+
+  void _onResizeTick() {
+    if (_inBuild) return;
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    _resize.dispose();
     _controller.dispose();
     _active.dispose();
     super.dispose();
+  }
+
+  /// 按「上一次排出来的卡片宽度」反推动画起点，让第一帧与切换前完全一致。
+  ///
+  /// 终态列数比原来多时，起点宽度下新多出来的那一列在可视区之外（被裁掉），
+  /// 所以不会出现「卡片突然重排」的一帧。
+  void _startResize({required int columns, required double spacing}) {
+    final double? width = _laidOutWidth;
+    final int? previousColumns = _laidOutColumns;
+    if (width == null ||
+        previousColumns == null ||
+        previousColumns == columns) {
+      _resize.stop();
+      return;
+    }
+    // 卡片高度由 AlphabetGridMetrics 的列宽决定（不算左侧那 10 的 SliverPadding），
+    // 所以反推也要用同一套口径；差的那不到半像素宽度落在视觉上察觉不到，
+    // 换来的是第一帧高度分毫不差。
+    final double cell =
+        (width - gridRightReserve - (previousColumns - 1) * spacing) /
+        previousColumns;
+    _resizeFrom = columns * cell + (columns - 1) * spacing + gridRightReserve;
+    _resizeColumns = columns;
+    _resize
+      ..stop()
+      ..value = 0
+      ..forward();
   }
 
   List<AlphabetBucket<T>> _grouped() {
@@ -431,10 +496,8 @@ class _AlphabetGridViewState<T> extends State<AlphabetGridView<T>> {
     //
     // - **列数不变**：让网格按当前宽度实排。卡片只是被连续拉宽 / 收窄，没有
     //   重排，看着就是随侧栏一起长大缩小。
-    // - **列数会变**（比如 5 → 6）：按**终态**宽度排布，状态一变就切到目标几何，
-    //   动画期间多出来的宽度留白、不够的部分裁掉。跟随时换列发生在动画中途，
-    //   卡片会一次性缩掉二十多像素（实测 170.8 → 140.9），比在起始那一帧换上
-    //   终态（152.8 → 146）难看得多；起始那一帧只缩几个像素，眼睛还在侧栏上。
+    // - **列数会变**（比如 5 → 6）：列数只能用终态的，但卡片宽度从原尺寸按同一条
+    //   曲线连续变到终态（见 [_startResize]），不再在点下去那一帧硬切。
     return ValueListenableBuilder<bool>(
       valueListenable: LibraryRail.expandedNotifier,
       builder: (BuildContext context, bool railExpanded, Widget? _) {
@@ -455,18 +518,20 @@ class _AlphabetGridViewState<T> extends State<AlphabetGridView<T>> {
                           : LibraryRail.collapsedWidth) -
                       _windowChrome
                 : constraints.maxWidth;
-            AlphabetGridMetrics metricsOf(double width) => AlphabetGridMetrics(
-              // 卡片不许跑到导航条底下，横向先把它让出来。
-              // 左侧那 10 只作为 SliverPadding 的缩进，不参与列数换算 ——
-              // 列数一变，每段行数跟着变，侧栏开关时的锚点也全都要重算
-              viewportWidth: math.max(0, width - gridRightReserve),
-              tileWidth: widget.tileWidth,
-              crossAxisSpacing: widget.crossAxisSpacing,
-              mainAxisSpacing: widget.mainAxisSpacing,
-              tileExtraHeight: widget.tileExtraHeight,
-              headerExtent: alphabetHeaderExtent,
-              topPadding: widget.topPadding,
-            );
+            AlphabetGridMetrics metricsOf(double width, {int? columns}) =>
+                AlphabetGridMetrics(
+                  // 卡片不许跑到导航条底下，横向先把它让出来。
+                  // 左侧那 10 只作为 SliverPadding 的缩进，不参与列数换算 ——
+                  // 列数一变，每段行数跟着变，侧栏开关时的锚点也全都要重算
+                  viewportWidth: math.max(0, width - gridRightReserve),
+                  tileWidth: widget.tileWidth,
+                  crossAxisSpacing: widget.crossAxisSpacing,
+                  mainAxisSpacing: widget.mainAxisSpacing,
+                  tileExtraHeight: widget.tileExtraHeight,
+                  headerExtent: alphabetHeaderExtent,
+                  topPadding: widget.topPadding,
+                  columns: columns,
+                );
             // 判据看的是「展开 / 收起两个终态的列数是否一致」，而不是「当前宽度
             // 与终态的列数」：后者在动画中途会短暂相等，于是排布一会儿跟随、
             // 一会儿按终态，卡片宽度反而来回跳（实测 146 → 140.9 → 146）。
@@ -479,14 +544,45 @@ class _AlphabetGridViewState<T> extends State<AlphabetGridView<T>> {
                 metricsOf(
                   windowWidth - LibraryRail.collapsedWidth - _windowChrome,
                 ).crossAxisCount;
-            final bool followNow = inPageShell && columnsStay;
-            final AlphabetGridMetrics metrics = metricsOf(
-              followNow ? constraints.maxWidth : planWidth,
-            );
-            // 实排用的宽度：跟随时就是当前宽度，否则是终态宽度
-            final double layoutWidth = followNow
-                ? constraints.maxWidth
-                : planWidth;
+            final AlphabetGridMetrics planMetrics = metricsOf(planWidth);
+
+            // 用户刚点了侧栏开关：列数会变的那一档起一段「卡片尺寸跟着走」
+            if (inPageShell && _lastRailExpanded != railExpanded) {
+              _inBuild = true;
+              try {
+                if (_lastRailExpanded != null && !columnsStay) {
+                  _startResize(
+                    columns: planMetrics.crossAxisCount,
+                    spacing: widget.crossAxisSpacing,
+                  );
+                } else {
+                  _resize.stop();
+                }
+              } finally {
+                _inBuild = false;
+              }
+            }
+            _lastRailExpanded = railExpanded;
+
+            final bool resizeRunning = _resize.isAnimating;
+            final AlphabetGridMetrics metrics;
+            final double layoutWidth;
+            if (!inPageShell || (columnsStay && !resizeRunning)) {
+              // 独立使用 / 列数不变的窗口：按当前宽度实排
+              layoutWidth = constraints.maxWidth;
+              metrics = metricsOf(layoutWidth);
+            } else if (resizeRunning) {
+              // 终态列数 + 从原尺寸插值过去的宽度
+              final double t = Curves.easeInOutCubic.transform(_resize.value);
+              layoutWidth = _resizeFrom + (planWidth - _resizeFrom) * t;
+              metrics = metricsOf(layoutWidth, columns: _resizeColumns);
+            } else {
+              // 没在动画里（窗口拉伸等）：按终态宽度排
+              layoutWidth = planWidth;
+              metrics = planMetrics;
+            }
+            _laidOutWidth = layoutWidth;
+            _laidOutColumns = metrics.crossAxisCount;
             final List<int> counts = <int>[
               for (final AlphabetBucket<T> bucket in buckets) bucket.length,
             ];

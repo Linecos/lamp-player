@@ -498,10 +498,10 @@ void main() {
     expect(headerTop('L'), closeTo(closedTop, 1), reason: '再收回去也要回到原来的位置');
   });
 
-  testWidgets('侧栏 220ms 动画全程卡片尺寸不动', (WidgetTester tester) async {
-    // 列数跟着每一帧的宽度算的话，动画走到一半必然多挤出一列、整排重新均分，
-    // 看起来就是「抽一下」。这里按终态宽度排布，动画期间只把多出来的宽度
-    // 裁掉 / 留白，所以每一帧的卡片尺寸都该和结束时一模一样。
+  testWidgets('列数会变的窗口，卡片尺寸跟着侧栏连续变到终态', (WidgetTester tester) async {
+    // 列数一变，卡片宽度只能一次性换（列宽对宽度是分段线性的，没有连续的中间态）。
+    // 以前是在点下去那一帧直接换成终态，观感是「卡片先原地缩一下，然后才跟着侧栏
+    // 往左走」。现在第一帧保持原尺寸，整段动画里按侧栏同一条曲线连续缩放到终态。
     await pumpLibrary(
       tester,
       tracks: <Track>[
@@ -529,8 +529,9 @@ void main() {
           .first,
     );
 
-    /// 点一下按钮，逐帧记录卡片尺寸
-    Future<List<Size>> trace(String tooltip) async {
+    /// 点一下按钮，逐帧记录卡片尺寸；返回（起始尺寸, 逐帧尺寸, 终态尺寸）
+    Future<(Size, List<Size>, Size)> trace(String tooltip) async {
+      final Size before = card();
       await tester.tap(find.byTooltip(tooltip));
       final List<Size> sizes = <Size>[];
       for (int i = 0; i < 14; i += 1) {
@@ -538,31 +539,52 @@ void main() {
         sizes.add(card());
       }
       await tester.pumpAndSettle();
-      return sizes;
+      return (before, sizes, card());
     }
 
     for (final (String tooltip, String label) in <(String, String)>[
       ('收起导航栏', '收起'),
       ('展开导航栏', '展开'),
     ]) {
-      final List<Size> frames = await trace(tooltip);
-      final Size settled = card();
+      final (Size before, List<Size> frames, Size settled) = await trace(
+        tooltip,
+      );
+      expect(
+        (settled.width - before.width).abs(),
+        greaterThan(4),
+        reason: '$label侧栏会换列，终态列宽应该明显不同',
+      );
+      expect(
+        frames.first.width,
+        closeTo(before.width, 0.5),
+        reason: '$label侧栏第一帧不该直接跳到终态：${frames.first} vs $before',
+      );
+      double previous = before.width;
       for (final Size size in frames) {
+        final double step = size.width - previous;
         expect(
-          size.height,
-          closeTo(settled.height, 0.01),
-          reason: '$label侧栏时卡片高度不该变：$size vs $settled',
+          step.abs(),
+          lessThan((settled.width - before.width).abs() * 0.5),
+          reason: '$label侧栏时单帧变化过大，还是跳变：$size',
         );
-        expect(
-          size.width,
-          closeTo(settled.width, 0.5),
-          reason: '$label侧栏时卡片宽度不该跟着动画变：$size vs $settled',
-        );
+        if (step.abs() > 0.5) {
+          expect(
+            step.sign,
+            (settled.width - before.width).sign,
+            reason: '$label侧栏时卡片宽度来回摆了：$size',
+          );
+        }
+        previous = size.width;
       }
+      expect(
+        frames.last.width,
+        closeTo(settled.width, 1),
+        reason: '$label侧栏结束时该停在终态列宽',
+      );
     }
   });
 
-  testWidgets('开关侧栏时卡片高度完全不变', (WidgetTester tester) async {
+  testWidgets('开关侧栏时卡片高度连续变化，不先缩一下', (WidgetTester tester) async {
     final List<Track> tracks = <Track>[
       for (int i = 0; i < 8; i += 1)
         for (int j = 0; j < 3; j += 1)
@@ -574,7 +596,7 @@ void main() {
             path: '/music/$i-$j.mp3',
           ),
     ];
-    // 1440 宽：侧栏 220ms 展开 / 收起，内容区宽度整段都在变
+    // 1440 宽：展开 6 列、收起 7 列，切换时列数会变
     await pumpLibrary(tester, tracks: tracks, viewSize: const Size(1440, 900));
     await tester.tap(
       find.descendant(of: find.byType(LibraryRail), matching: find.text('专辑')),
@@ -593,8 +615,9 @@ void main() {
       );
     }
 
-    /// 点一下按钮，逐帧记录封面宽度
-    Future<List<double>> trace(String tooltip) async {
+    /// 点一下按钮，逐帧记录卡片高度
+    Future<(double, List<double>)> trace(String tooltip) async {
+      final double before = cardSize().height;
       await tester.tap(find.byTooltip(tooltip));
       final List<double> heights = <double>[];
       for (int i = 0; i < 16; i += 1) {
@@ -602,26 +625,29 @@ void main() {
         heights.add(cardSize().height);
       }
       await tester.pumpAndSettle();
-      heights.add(cardSize().height);
-      return heights;
+      return (before, heights);
     }
 
-    final List<double> closing = await trace('收起导航栏');
-    for (final double height in closing) {
+    for (final (String tooltip, String label) in <(String, String)>[
+      ('收起导航栏', '收起'),
+      ('展开导航栏', '展开'),
+    ]) {
+      final (double before, List<double> heights) = await trace(tooltip);
       expect(
-        height,
-        closeTo(closing.first, 0.1),
-        reason: '卡片高度是固定值，收起侧栏时不该变：${closing.join(" -> ")}',
+        heights.first,
+        closeTo(before, 0.1),
+        reason: '$label侧栏第一帧不该先缩一下：${heights.first} vs $before',
       );
-    }
-
-    final List<double> opening = await trace('展开导航栏');
-    for (final double height in opening) {
-      expect(
-        height,
-        closeTo(opening.first, 0.1),
-        reason: '卡片高度是固定值，展开侧栏时也不该变：${opening.join(" -> ")}',
-      );
+      final double end = heights.last;
+      double previous = before;
+      for (final double height in heights) {
+        expect(
+          (height - previous).abs(),
+          lessThan((end - before).abs() * 0.5 + 0.5),
+          reason: '$label侧栏时高度单帧变化过大：$heights',
+        );
+        previous = height;
+      }
     }
   });
 }
