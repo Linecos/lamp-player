@@ -831,6 +831,75 @@ void main() {
     expect(controller.seedColor, AppTheme.defaultSeed);
   });
 
+  testWidgets('动态主题色开着时，取色板选完不会被封面色拉回去', (WidgetTester tester) async {
+    tester.view.physicalSize = canvas;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    String hexOf(Color color) => color
+        .toARGB32()
+        .toRadixString(16)
+        .padLeft(8, '0')
+        .substring(2)
+        .toUpperCase();
+
+    final ThemeController controller = ThemeController();
+    controller.updateCoverSeed(const Color(0xFFE91E63));
+    await controller.setFollowCover(true);
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: controller,
+        builder: (BuildContext context, Widget? child) => ThemeScope(
+          controller: controller,
+          child: MaterialApp(
+            theme: AppTheme.light(controller.effectiveSeed),
+            home: child,
+          ),
+        ),
+        child: const Scaffold(body: SettingsView()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await reveal(tester, find.text('强调色'));
+    await tester.tap(find.text('强调色'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('seed-card-custom')));
+    await tester.pumpAndSettle();
+
+    String hexField() => tester
+        .widget<TextField>(
+          find.byKey(const ValueKey<String>('custom-seed-hex')),
+        )
+        .controller!
+        .text;
+
+    // 跟着封面时，取色板显示的是手选档（还没选过 = 默认暖黄），不是封面色
+    expect(hexField(), hexOf(AppTheme.defaultSeed));
+    expect(hexField(), isNot(hexOf(const Color(0xFFE91E63))));
+
+    final Finder field = find.byKey(
+      const ValueKey<String>('custom-seed-field'),
+    );
+    await tester.tapAt(tester.getCenter(field) + const Offset(60, 0));
+    await tester.pumpAndSettle();
+
+    final String picked = hexField();
+    expect(picked, isNot(hexOf(AppTheme.defaultSeed)));
+    expect(controller.seedColor, isNotNull, reason: '选中的颜色已经存进手选档');
+
+    // 换一首：封面色换了，取色板不能跟着跳回去
+    controller.updateCoverSeed(const Color(0xFF336699));
+    await tester.pumpAndSettle();
+    expect(hexField(), picked, reason: '取色板认手选这一档，不跟封面色走');
+
+    // 关掉动态主题色：生效的就是刚选的那个
+    await controller.setFollowCover(false);
+    await tester.pumpAndSettle();
+    expect(controller.effectiveSeed, controller.seedColor);
+  });
+
   testWidgets('选中色卡上的勾用的是卡片底色，不是近黑的 surface', (WidgetTester tester) async {
     tester.view.physicalSize = canvas;
     tester.view.devicePixelRatio = 1;

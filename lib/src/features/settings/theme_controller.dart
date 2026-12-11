@@ -119,6 +119,13 @@ class ThemeController extends ChangeNotifier {
       ? (_coverSeed ?? _seedColor ?? _systemAccent ?? AppTheme.defaultSeed)
       : (_seedColor ?? _systemAccent ?? AppTheme.defaultSeed);
 
+  /// 取色板里显示的那个颜色：**不含封面取色**。
+  ///
+  /// 「动态主题色」开着时界面按封面上色，但手选档里存着的颜色还在——关掉开关
+  /// 生效的就是它。取色板显示的是这一档：否则点一下颜色就被封面色拉回去，
+  /// 看着像没选中（其实已经存进去了）。
+  Color get pickerSeed => _seedColor ?? _systemAccent ?? AppTheme.defaultSeed;
+
   /// 从本地存储恢复；读取失败（插件不可用、值非法）时保持当前值。
   Future<void> restore() async {
     try {

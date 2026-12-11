@@ -1862,8 +1862,10 @@ class _CustomSeedPickerState extends State<_CustomSeedPicker> {
   static const double _fieldHeight = 148;
 
   /// 拖动时只更新这个通知器：方块、色块、滑杆各自重绘，不重建子树
+  /// 起点取 [ThemeController.pickerSeed]：动态主题色开着时界面按封面上色，
+  /// 但这一档存的是手选色，取色板要显示它（关掉开关生效的就是这个）
   late final ValueNotifier<HSVColor> _hsv = ValueNotifier<HSVColor>(
-    HSVColor.fromColor(widget.controller.effectiveSeed),
+    HSVColor.fromColor(widget.controller.pickerSeed),
   );
 
   final TextEditingController _hex = TextEditingController();
@@ -1917,9 +1919,11 @@ class _CustomSeedPickerState extends State<_CustomSeedPicker> {
     if (_dirty) {
       return;
     }
-    final Color current = widget.controller.effectiveSeed;
+    final Color current = widget.controller.pickerSeed;
     if (_pushed != current) {
-      // 点了预设色卡或切回跟随系统：色轮光标跟着回到那个颜色
+      // 点了预设色卡或切回跟随系统：色轮光标跟着回到那个颜色。
+      // 用 pickerSeed 而不是 effectiveSeed：跟着封面那一路换歌会换来新封面色，
+      // 拿它当基准的话刚选好的颜色会被一把拉回去
       _hsv.value = HSVColor.fromColor(current);
       _pushed = null;
     }
