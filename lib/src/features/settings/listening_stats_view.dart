@@ -206,10 +206,15 @@ class _ListeningStatsViewState extends State<ListeningStatsView> {
   /// 取数：有缓存就先画着，后台刷新；没缓存才显示加载态
   void _refresh({bool force = false}) {
     final bool hasContent = _bundle != null;
-    if (_statsInflight[_repository] != null) {
-      // 已经有人在查（预热 / 上一次刷新），等它就好
-      _statsInflight[_repository]!.then<void>(
-        (_) => _adopt(_statsCache[_repository], null),
+    final Future<_StatsBundle>? running = _statsInflight[_repository];
+    if (running != null) {
+      // 已经有人在查（预热 / 上一次刷新），等它就好。
+      //
+      // 必须用这个 future 的返回值，不能回读 `_statsCache`：查库期间若被
+      // `invalidateListeningStats` 顶掉代数，结果不会写进缓存（见 `_requestStats`），
+      // 回读就会拿到 null，结果既不落内容也不落错误，界面永远停在加载态。
+      running.then<void>(
+        (_StatsBundle bundle) => _adopt(bundle, null),
         onError: (Object error, StackTrace _) => _adopt(null, error),
       );
       return;
@@ -218,7 +223,7 @@ class _ListeningStatsViewState extends State<ListeningStatsView> {
       return;
     }
     _requestStats(_repository, force: force).then<void>(
-      (_) => _adopt(_statsCache[_repository], null),
+      (_StatsBundle bundle) => _adopt(bundle, null),
       onError: (Object error, StackTrace _) => _adopt(null, error),
     );
   }

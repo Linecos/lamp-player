@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lamp_player/src/common/widgets/album_cover.dart';
@@ -31,9 +33,16 @@ class _FakeStatsRepository implements ListeningStatsRepository {
   int loadCalls = 0;
   int? lastSinceDay;
 
+  /// 挂上就让 [playStats] 一直等：用来模拟「查库期间统计被作废」
+  Completer<void>? gate;
+
   @override
   Future<PlayStats> playStats() async {
     loadCalls += 1;
+    final Completer<void>? waiting = gate;
+    if (waiting != null) {
+      await waiting.future;
+    }
     if (error != null) {
       throw error!;
     }
@@ -611,5 +620,45 @@ void main() {
 
     expect(find.text('正在统计…'), findsNothing);
     expect(find.text('10 分钟'), findsOneWidget);
+  });
+
+  testWidgets('查库期间统计被作废，结果仍落到界面上而不是一直加载', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(900, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final _FakeStatsRepository repository = _FakeStatsRepository(
+      stats: const PlayStats(
+        totalSeconds: 3600,
+        totalPlays: 10,
+        trackCount: 3,
+        activeDays: 1,
+      ),
+    )..gate = Completer<void>();
+
+    // 音乐库分区先发起查库，此时结果还没回来
+    prefetchListeningStats(repository: repository);
+    await tester.pump();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(AppTheme.defaultSeed),
+        home: Scaffold(
+          body: ListeningStatsView(repository: repository, onBack: () {}),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('正在统计…'), findsOneWidget);
+
+    // 播放中每 ~30 秒落一次听歌时长，会把在途请求的代数顶掉；这种结果不写缓存，
+    // 若界面回读缓存就永远停在加载态
+    invalidateListeningStats(repository: repository);
+    repository.gate!.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.text('正在统计…'), findsNothing);
+    expect(find.text('1 小时'), findsOneWidget);
   });
 }
