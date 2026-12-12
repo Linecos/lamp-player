@@ -1109,6 +1109,11 @@ pub fn prune_missing_tracks() -> anyhow::Result<i32> {
 /// 比较基于 [`path_key`] 归一化后的 key：Windows 下库里的历史路径与本次扫描
 /// 传入的目录只在大小写/斜杠上不同时，也要能清到，且边界要用分隔符挡住
 /// 「`E:\Music` 误匹配 `E:\Music2`」这种情况。
+///
+/// 两道护栏和 [`prune_missing_tracks`] 同源：该目录下已有至少
+/// [`PRUNE_GUARD_MIN_TOTAL`] 首记录，而本次一个文件都没扫到、或缺失比例超过
+/// [`PRUNE_GUARD_MAX_RATIO`] 时，判为「目录被搬空 / 盘不可达」并返回错误，
+/// 不删任何记录。删除会级联清掉收藏 / 歌单 / 历史，且没有回退点。
 pub(crate) fn prune_tracks_under(folder: &Path, seen: &HashSet<String>) -> anyhow::Result<i32> {
     let folder_key = path_key(&folder.to_string_lossy());
     let prefix = folder_prefix(&folder_key, std::path::MAIN_SEPARATOR);
@@ -1119,14 +1124,42 @@ pub(crate) fn prune_tracks_under(folder: &Path, seen: &HashSet<String>) -> anyho
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     })?;
 
-    let stale: Vec<i64> = rows
-        .into_iter()
-        .filter(|(_, path)| {
-            let key = path_key(path);
-            key.starts_with(&prefix) && !seen.contains(&key)
-        })
-        .map(|(id, _)| id)
-        .collect();
+    // 分母只用这个目录下的行，不能用全库：「用户真的删了某目录一半文件」
+    // 在全库口径下会被当成磁盘异常拦死，而目录口径仍能挡住整块盘搬空。
+    let mut under = 0usize;
+    let mut stale: Vec<i64> = Vec::new();
+    for (id, path) in rows {
+        let key = path_key(&path);
+        if !key.starts_with(&prefix) {
+            continue;
+        }
+        under += 1;
+        if !seen.contains(&key) {
+            stale.push(id);
+        }
+    }
+
+    // 空目录 / 大面积缺失先停手。`scan_folder` 的 `walk_errors == 0` 只挡住
+    // 「读不到」，挡不住「目录还在但被搬空 / 挂载成了空壳」——那会把整个目录
+    // 的记录连同收藏 / 歌单 / 历史一起硬删，而且没有回退点。
+    //
+    // 阈值与 [`prune_missing_tracks`] 一致：小库删几首是正常操作，不足
+    // [`PRUNE_GUARD_MIN_TOTAL`] 首时不做比例保护，否则「删掉一个小文件夹里的
+    // 最后一首」也会被当成磁盘异常拦下来。
+    if under >= PRUNE_GUARD_MIN_TOTAL && seen.is_empty() {
+        bail!(
+            "目录 {} 下本次没有扫到任何音频文件，却已有 {under} 首记录，已跳过清理",
+            folder.display()
+        );
+    }
+    if under >= PRUNE_GUARD_MIN_TOTAL && stale.len() as f64 > under as f64 * PRUNE_GUARD_MAX_RATIO {
+        bail!(
+            "目录 {} 下 {} / {} 首曲目同时缺失，疑似目录被搬空或磁盘异常，已跳过清理",
+            folder.display(),
+            stale.len(),
+            under
+        );
+    }
 
     let deleted = delete_tracks(&stale)?;
     if deleted > 0 {
@@ -1852,6 +1885,118 @@ mod tests {
 
         close_db().expect("关闭曲库");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 在 `folder` 下插入 `count` 首曲目，返回归一化后的路径 key
+    fn seed_tracks(folder: &str, count: usize) -> Vec<String> {
+        use super::{path_key, with_conn};
+
+        let sep = std::path::MAIN_SEPARATOR;
+        let paths: Vec<String> = (0..count)
+            .map(|i| format!("{folder}{sep}track_{i}.mp3"))
+            .collect();
+        with_conn(|conn| {
+            let mut stmt =
+                conn.prepare("INSERT INTO tracks (path, title, added_at) VALUES (?1, ?2, 1)")?;
+            for (i, path) in paths.iter().enumerate() {
+                stmt.execute((path, format!("曲目 {i}")))?;
+            }
+            Ok(())
+        })
+        .expect("插入曲目");
+        paths.iter().map(|path| path_key(path)).collect()
+    }
+
+    fn track_count() -> usize {
+        use super::with_conn;
+        with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT COUNT(*) FROM tracks")?;
+            let count: i64 = stmt.query_row([], |row| row.get(0))?;
+            Ok(usize::try_from(count).unwrap_or(0))
+        })
+        .expect("统计曲目")
+    }
+
+    /// 目录被搬空 / 挂载成空壳时，本次一个文件都扫不到；这时不能把整目录的行删掉
+    #[test]
+    fn prune_tracks_under_refuses_when_nothing_scanned() {
+        use super::{close_db, init_db, prune_tracks_under};
+        use std::collections::HashSet;
+
+        let _guard = db_guard();
+        let db = temp_path("prune_empty_seen");
+        let folder = db.parent().expect("临时目录").join("music");
+        std::fs::create_dir_all(&folder).expect("创建曲库目录");
+        init_db(db.to_string_lossy().into_owned()).expect("初始化曲库");
+        seed_tracks(&folder.to_string_lossy(), 10);
+
+        let error = prune_tracks_under(&folder, &HashSet::new())
+            .expect_err("一个文件都没扫到时必须拒绝清理");
+        assert!(
+            error.to_string().contains("没有扫到"),
+            "错误信息要说明原因: {error}"
+        );
+        assert_eq!(track_count(), 10, "拒绝清理时不能删任何记录");
+
+        close_db().expect("关闭曲库");
+        let _ = std::fs::remove_dir_all(db.parent().expect("临时目录"));
+    }
+
+    /// 小目录（不足保护阈值）里删掉最后一首：属于正常操作，不能当成磁盘异常拦死
+    #[test]
+    fn prune_tracks_under_allows_small_folder_to_empty() {
+        use super::{close_db, init_db, prune_tracks_under};
+        use std::collections::HashSet;
+
+        let _guard = db_guard();
+        let db = temp_path("prune_small_empty");
+        let folder = db.parent().expect("临时目录").join("music");
+        std::fs::create_dir_all(&folder).expect("创建曲库目录");
+        init_db(db.to_string_lossy().into_owned()).expect("初始化曲库");
+        seed_tracks(&folder.to_string_lossy(), 1);
+
+        assert_eq!(
+            prune_tracks_under(&folder, &HashSet::new()).expect("小目录正常清理"),
+            1
+        );
+        assert_eq!(track_count(), 0);
+
+        close_db().expect("关闭曲库");
+        let _ = std::fs::remove_dir_all(db.parent().expect("临时目录"));
+    }
+
+    /// 缺失比例超过一半时判定为磁盘异常，拒绝删除；正常的小批量删除仍照常生效
+    #[test]
+    fn prune_tracks_under_refuses_mass_deletion() {
+        use super::{close_db, init_db, prune_tracks_under};
+        use std::collections::HashSet;
+
+        let _guard = db_guard();
+        let db = temp_path("prune_mass_delete");
+        let folder = db.parent().expect("临时目录").join("music");
+        std::fs::create_dir_all(&folder).expect("创建曲库目录");
+        init_db(db.to_string_lossy().into_owned()).expect("初始化曲库");
+        let keys = seed_tracks(&folder.to_string_lossy(), 10);
+
+        // 只剩 4 首在盘上：6/10 同时缺失，超过 50% 阈值
+        let seen: HashSet<String> = keys.iter().take(4).cloned().collect();
+        let error = prune_tracks_under(&folder, &seen).expect_err("大面积缺失时必须拒绝清理");
+        assert!(
+            error.to_string().contains("疑似目录被搬空"),
+            "错误信息要说明原因: {error}"
+        );
+        assert_eq!(track_count(), 10, "拒绝清理时不能删任何记录");
+
+        // 5/10 缺失不超阈值（严格大于才算异常），正常清理
+        let seen: HashSet<String> = keys.iter().take(5).cloned().collect();
+        assert_eq!(
+            prune_tracks_under(&folder, &seen).expect("少量缺失正常清理"),
+            5
+        );
+        assert_eq!(track_count(), 5, "只删掉确实缺失的那一半");
+
+        close_db().expect("关闭曲库");
+        let _ = std::fs::remove_dir_all(db.parent().expect("临时目录"));
     }
 
     /// panic 展开也必须把「扫描中」归位：一旦漏掉，封面回收在本进程内永久停摆
