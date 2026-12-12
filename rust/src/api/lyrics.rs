@@ -115,14 +115,13 @@ pub fn lyrics_save_raw(path: String, text: String, target: String) -> Result<Str
     let audio = Path::new(&path);
     let written = if target == "embedded" {
         let written = core::write_embedded(audio, &text)?;
-        // 读取侧是「旁载优先」（见 `core::raw_text`）。已经有同名 `.lrc` 时
-        // 顺手把同一份文本刷进去，否则旧的 `.lrc` 会把刚落进标签的新歌词盖住，
-        // 用户看到的还是改之前那份，像没保存成功。
-        // 没有 `.lrc` 就不建：选了「写进标签」却凭空多出一个旁载文件更怪。
-        let sidecar = audio.with_extension("lrc");
-        if sidecar.is_file() {
+        // 读取侧是「旁载优先」（见 `core::raw_text`），顺序 lrc/LRC/ttml/TTML。
+        // 已经有同名旁载时把同一份文本刷进去，否则旧旁载会把刚落进标签的新歌词
+        // 盖住，用户看到的还是改之前那份，像没保存成功。
+        // 没有旁载就不建：选了「写进标签」却凭空多出一个旁载文件更怪。
+        if let Some(sidecar) = core::existing_sidecar(audio) {
             std::fs::write(&sidecar, &text).map_err(|error| {
-                anyhow::anyhow!("更新同名 .lrc 失败（{}）: {error}", sidecar.display())
+                anyhow::anyhow!("更新同名旁载歌词失败（{}）: {error}", sidecar.display())
             })?;
         }
         written

@@ -219,6 +219,35 @@ fn embedded_target_refreshes_an_existing_sidecar() {
     assert!(fs::read_to_string(&lrc).expect("读 lrc").contains("新的"));
 }
 
+/// 旁载是 `.ttml` 时也要跟着刷新：读取顺序里它排在 `.lrc` 之后，但仍然优先于内嵌
+#[test]
+fn embedded_target_refreshes_an_existing_ttml_sidecar() {
+    use rust_lib_lamp_player::api::lyrics::lyrics_save_raw;
+
+    let dir = TempDir::new("embedded_ttml");
+    let song = dir.0.join("旁载是ttml.wav");
+    write_wav(&song);
+    let ttml = song.with_extension("ttml");
+    fs::write(
+        &ttml,
+        "<?xml version=\"1.0\"?><tt><body><div><p begin=\"00:00:01.000\">旧旁载</p></div></body></tt>",
+    )
+    .expect("写入旧 ttml");
+
+    lyrics_save_raw(
+        song.to_string_lossy().into_owned(),
+        "[00:04.00]新的\n".to_string(),
+        "embedded".to_string(),
+    )
+    .expect("写入内嵌");
+
+    // 只刷新 .lrc 的旧实现会让这份 .ttml 继续盖住刚写进标签的新歌词
+    let lyrics = lyrics_load(song.to_string_lossy().into_owned(), false).expect("读回");
+    assert_eq!(lyrics.source, "sidecar");
+    assert_eq!(lyrics.lines[0].text, "新的");
+    assert!(fs::read_to_string(&ttml).expect("读 ttml").contains("新的"));
+}
+
 /// 两边都有歌词：`embedded_first` 换顺序，内容跟着换
 #[test]
 fn embedded_first_flips_the_source_order() {

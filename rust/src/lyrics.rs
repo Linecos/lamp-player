@@ -118,9 +118,23 @@ fn load_embedded(audio: &Path) -> Option<Lyrics> {
     Some(lyrics)
 }
 
+/// 同目录同名歌词的候选扩展名：读取优先级从高到低。
+const SIDECAR_EXTENSIONS: [&str; 4] = ["lrc", "LRC", "ttml", "TTML"];
+
+/// 已存在的同名旁载歌词，顺序与 [`read_sidecar`] 一致。
+///
+/// 「内嵌保存后刷新旁载」也走这里：只认 `.lrc` 的话，旁载其实是 `.ttml`
+/// 时旧文件仍会盖住刚写进标签的新歌词。
+pub(crate) fn existing_sidecar(audio: &Path) -> Option<PathBuf> {
+    SIDECAR_EXTENSIONS
+        .iter()
+        .map(|extension| audio.with_extension(extension))
+        .find(|path| path.is_file())
+}
+
 /// 同目录同名歌词：`.lrc` 优先，其次 `.ttml`；两种都大小写不敏感地试。
 fn read_sidecar(audio: &Path) -> Option<String> {
-    for extension in ["lrc", "LRC", "ttml", "TTML"] {
+    for extension in SIDECAR_EXTENSIONS {
         let path = audio.with_extension(extension);
         if let Ok(text) = std::fs::read(&path) {
             return Some(decode_text(&text));
