@@ -695,6 +695,20 @@ class _PosterWallPageState extends State<PosterWallPage>
       setState(() {});
       return;
     }
+    // 目标就是当前这张大卡：只把镜头挪回中心，不重建大卡
+    if (_grown == copy) {
+      final Offset target = scene.centerTarget(copy, viewport);
+      if ((target - _camera.position).distance > 0.5) {
+        if (animate) {
+          _camera.animateTo(target);
+          _ensureTicking();
+        } else {
+          _camera.snapTo(target);
+        }
+        _publishCamera();
+      }
+      return;
+    }
     // 和手动点格一致：新位置那张小格从自己的位置长成大卡，
     // 不是让旧大卡平移过去（那样看起来就是原地换了内容）。
     final PosterWallSlot? oldGrown = _grown;
@@ -708,6 +722,7 @@ class _PosterWallPageState extends State<PosterWallPage>
       _growFromRect = from;
       _scene = scene.withGrown(copy);
     });
+    // 换卡之后才能算目标：大卡占的区域比小格大，按旧场景算会偏半个卡
     final Offset target = _scene!.centerTarget(copy, viewport);
     if (animate) {
       _camera.animateTo(target);
@@ -1162,6 +1177,12 @@ class _PosterWallPageState extends State<PosterWallPage>
     if (_currentIndex < 0) {
       _currentIndex = 0;
     }
+    // 目标永远是「离画面中心最近的那份拷贝」：循环墙里同一首歌到处都是，
+    // 不能按「大卡是不是当前曲目」判断——那样镜头拖远了也只会拉回原来那张，
+    // 而不是最近的一张。
+    //
+    // 最近的那份正好已经是当前大卡时，[_followCurrent] 只挪镜头、不重建，
+    // 不会在它背后缩出一层半透明副本（虚影）。
     _followCurrent(animate: true);
   }
 

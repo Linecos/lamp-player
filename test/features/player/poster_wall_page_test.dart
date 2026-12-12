@@ -1883,4 +1883,195 @@ void main() {
     );
     expect(settled.width, closeTo(599.5, 0.5));
   });
+
+  testWidgets('已经居中时点定位，不再重演退场（不会闪出虚影）', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '定位曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 20,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+
+    final Finder outgoing = find.byKey(
+      const ValueKey<String>('poster-outgoing-card'),
+    );
+    expect(outgoing, findsNothing, reason: '打开时大卡就位，没有退场层');
+
+    // 已经居中：定位只该是个空操作。以前这里会「旧卡退场 + 新卡长出」，
+    // 大卡背后缩出一层半透明副本
+    await tester.tap(find.byKey(const ValueKey<String>('poster-wall-locate')));
+    await tester.pump();
+    expect(outgoing, findsNothing, reason: '第一帧不该有退场卡');
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(outgoing, findsNothing, reason: '动画途中也不该有退场卡');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(outgoing, findsNothing, reason: '整段下来都没有虚影');
+  });
+
+  testWidgets('把墙拖走之后点定位，镜头回到大卡上', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '拖走曲目 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 20,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+
+    Rect card() =>
+        tester.getRect(find.byKey(const ValueKey<String>('poster-grown-card')));
+    final Rect before = card();
+
+    // 拖走 220px：大卡跟着墙一起挪开
+    await tester.drag(
+      find.byKey(const ValueKey<String>('poster-wall-gesture')),
+      const Offset(-220, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      card().center.dx,
+      lessThan(before.center.dx - 40),
+      reason: '拖动之后大卡不该还在原位',
+    );
+
+    await tester.tap(find.byKey(const ValueKey<String>('poster-wall-locate')));
+    await tester.pumpAndSettle();
+    expect(
+      card().center.dx,
+      closeTo(before.center.dx, 2),
+      reason: '定位要把大卡带回画面中央',
+    );
+    expect(card().center.dy, closeTo(before.center.dy, 2));
+  });
+
+  testWidgets('拖到别的块之后点定位，切到离画面最近的那一份拷贝', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '近拷贝 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 20,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (_) {},
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 800));
+
+    Rect card() =>
+        tester.getRect(find.byKey(const ValueKey<String>('poster-grown-card')));
+    final Rect before = card();
+    final Finder outgoing = find.byKey(
+      const ValueKey<String>('poster-outgoing-card'),
+    );
+
+    // 横着拖过一整块：原来那张大卡已经被拖出屏幕，同一首歌在隔壁块里还有
+    // 一份，那份离画面中心更近
+    await tester.drag(
+      find.byKey(const ValueKey<String>('poster-wall-gesture')),
+      const Offset(-1300, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(card().right, lessThan(0), reason: '拖过一整块之后原来那张大卡应该在屏幕外');
+
+    // 定位要就近换卡：不能把镜头拉回一千多像素外那张，而是切到最近的一份
+    await tester.tap(find.byKey(const ValueKey<String>('poster-wall-locate')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(outgoing, findsOneWidget, reason: '最近的那份不是原来那张，应该就地换卡');
+
+    await tester.pumpAndSettle();
+    final Rect landed = card();
+    expect(
+      landed.center.dx,
+      closeTo(before.center.dx, 2),
+      reason: '换过来的那份要被摆到画面中央',
+    );
+    expect(landed.center.dy, closeTo(before.center.dy, 2));
+  });
 }
