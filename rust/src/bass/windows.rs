@@ -413,6 +413,15 @@ unsafe extern "system" fn wasapi_proc(buffer: *mut c_void, length: u32, user: *m
     }
     // 抄一份给频谱：必须在同一把锁里做，样本和 mixer 的位置才对得上
     guard.push_scope(buffer, got);
+    // 欠载 / 曲末时 BASS 只填了一部分，剩下的直接返回会沿用上一轮的样本；
+    // 补静音免得尾部出现旧音频的残响。`got == 0` 保持原有语义（返回 0 结束）。
+    if got > 0 && got < length {
+        std::ptr::write_bytes(
+            (buffer as *mut u8).add(got as usize),
+            0,
+            (length - got) as usize,
+        );
+    }
     got
 }
 
@@ -968,6 +977,9 @@ impl Engine {
     }
 
     fn pause_now(&mut self) -> Result<()> {
+        // 后到的动作取消还没走完的淡出：停止淡出中按暂停时，不能让残留的
+        // Stop 在到点后把流释放掉（否则界面显示暂停、引擎却已没有曲目）
+        self.fade_pending = None;
         match self.output {
             Output::Shared => {
                 if unsafe { (self.api.channel_pause)(self.stream) } == 0 {
@@ -1015,6 +1027,8 @@ impl Engine {
     }
 
     fn stop_now(&mut self) -> Result<()> {
+        // 同上：暂停淡出中按停止，直接释放流，残留的 Pause 不许再到点补刀
+        self.fade_pending = None;
         self.idle_since = None;
         self.release_track();
         // 主动停止不是「播到结尾」，进度回到 0

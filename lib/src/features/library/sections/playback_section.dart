@@ -520,7 +520,9 @@ extension _PlaybackSection on _LibraryPageState {
   }
 
   /// 系统「播放」：暂停时继续，播完时从头开始；已经在播则忽略
-  Future<void> _mediaPlay() async {
+  Future<void> _mediaPlay() => _serial(_mediaPlayNow);
+
+  Future<void> _mediaPlayNow() async {
     if (_currentTrack == null) {
       return;
     }
@@ -529,19 +531,24 @@ extension _PlaybackSection on _LibraryPageState {
       return;
     }
     if (!_isPlaying) {
-      await _togglePlayback();
+      // 必须调 `*Now`：`_togglePlayback` 会再进一次串行链，等自己而死锁
+      await _togglePlaybackNow();
     }
   }
 
   /// 系统「暂停」
-  Future<void> _mediaPause() async {
+  Future<void> _mediaPause() => _serial(_mediaPauseNow);
+
+  Future<void> _mediaPauseNow() async {
     if (_isPlaying) {
-      await _togglePlayback();
+      await _togglePlaybackNow();
     }
   }
 
   /// 系统「停止」：停音频但保留曲目（符合播放器的停止语义）
-  Future<void> _mediaStop() async {
+  Future<void> _mediaStop() => _serial(_mediaStopNow);
+
+  Future<void> _mediaStopNow() async {
     if (_currentTrack == null) {
       return;
     }
