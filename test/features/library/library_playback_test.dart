@@ -842,7 +842,7 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('会话没读完就退出，不会把上次曲目与进度清掉', (WidgetTester tester) async {
+  testWidgets('会话没读完就退出，整体跳过这次保存', (WidgetTester tester) async {
     final Completer<void> gate = Completer<void>();
     final FakeSessionStore session = FakeSessionStore(
       snapshot: const SessionSnapshot(
@@ -866,15 +866,48 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
 
-    expect(session.saveCalls, greaterThan(0), reason: '退出前应该落一次盘');
-    expect(
-      session.snapshot.writeLastTrack,
-      isFalse,
-      reason: '曲目还没恢复出来，这次保存不能写「上次曲目」',
-    );
+    // 此时内存里全是构造默认值：整笔保存都要跳过，否则不只是曲目，
+    // 音量 / 排序 / EQ / 快捷键这些设置也会被默认值覆盖
+    expect(session.saveCalls, 0, reason: '会话没恢复完，不该落盘');
+    expect(session.snapshot.lastTrackPath, '/music/潮汐.mp3');
+    expect(session.snapshot.lastPositionSecs, 42);
 
     gate.complete();
     await tester.pump();
+  });
+
+  testWidgets('曲库读失败时，保存不会清掉上次曲目与进度', (WidgetTester tester) async {
+    final FakeSessionStore session = FakeSessionStore(
+      snapshot: const SessionSnapshot(
+        lastTrackPath: '/music/潮汐.mp3',
+        lastPositionSecs: 42,
+      ),
+    );
+    final FakeLibraryRepository repository = FakeLibraryRepository()
+      ..loadError = Exception('数据库打不开');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryPage(
+          repository: repository,
+          playbackService: FakePlaybackService(),
+          sessionStore: session,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+
+    // 曲目恢复不出来（_tracks 为空），这次保存必须让 store 保留原有曲目/进度；
+    // 队列那边早就有 `_error == null` 守卫，曲目/进度漏了同一条，续播点会永久丢
+    expect(session.saveCalls, greaterThan(0), reason: '恢复完成后应当正常落盘');
+    expect(
+      session.snapshot.writeLastTrack,
+      isFalse,
+      reason: '读库失败不能把「上次曲目」写成 null',
+    );
   });
 
   testWidgets('恢复进度时 seek 失败仍按播放中处理', (WidgetTester tester) async {

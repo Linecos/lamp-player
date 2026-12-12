@@ -1481,7 +1481,15 @@ class _LibraryPageState extends State<LibraryPage>
     final Future<void> tracksLoader = _loadTracks();
     // 自定义封面与曲库并行读：两者互不依赖，串起来只是白等一轮 IO
     final Future<void> coversLoader = _loadCoverOverrides();
-    final SessionSnapshot snapshot = await sessionLoader;
+    // 读会话失败只该丢「记住上次」：漏接的话 `_sessionLoaded` 永远为 false，
+    // 而 `_saveSession` 在它置位前不落盘 —— 整个会话的设置与进度都跟着丢
+    SessionSnapshot snapshot;
+    try {
+      snapshot = await sessionLoader;
+    } catch (error) {
+      debugPrint('读取会话失败：$error');
+      snapshot = const SessionSnapshot();
+    }
     await tracksLoader;
     await coversLoader;
     if (!mounted) {
@@ -1732,11 +1740,17 @@ class _LibraryPageState extends State<LibraryPage>
   final _SerialChain _favoriteChain = _SerialChain();
 
   Future<void> _saveSession() {
+    // 会话还没恢复完：内存里此刻全是构造时的默认值（音量 1.0、默认排序、
+    // 空 EQ、默认快捷键…），这一笔写下去等于把用户的设置和上次曲目清空。
+    // 恢复完成前一律不落盘；`_bootstrap` 保证最终会置位（读会话失败也兜底）。
+    if (!_sessionLoaded) {
+      return _saveChain;
+    }
     // 窗口位置不在 Dart 侧维护：拖动由系统处理，只能问窗口线程要
     final (int, int)? lyricPosition = _currentDesktopLyricPosition();
     // 队列结构没变就只写下标：几千首的路径每次切歌都重写一遍没意义。
     // 曲库读失败时 `_queue` 必然是空的，这时候写下去等于把存档里的队列冲掉
-    final bool writeQueue = _sessionLoaded && _error == null;
+    final bool writeQueue = _error == null;
     final int queueRevision = _queue.structureRevision;
     final List<String>? queuePaths =
         !writeQueue || queueRevision == _savedQueueRevision
@@ -1749,8 +1763,9 @@ class _LibraryPageState extends State<LibraryPage>
       lastVolume: _lastVolume,
       lastTrackPath: _currentTrack?.path,
       lastPositionSecs: _currentTrack == null ? 0 : _position,
-      // 会话没读完之前曲目/进度都是「还不知道」，写下去等于清空上次的存档
-      writeLastTrack: _sessionLoaded,
+      // 曲库读失败时曲目就是空的（恢复不出 Track），写下去等于清空上次的存档。
+      // 会话本身已由函数开头的 `_sessionLoaded` 守卫挡住，这里只需再看读库结果。
+      writeLastTrack: _error == null,
       repeat: _queue.repeat,
       shuffle: _queue.shuffle,
       queuePaths: queuePaths,
