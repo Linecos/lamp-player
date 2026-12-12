@@ -5,7 +5,7 @@
 
 use rust_lib_lamp_player::api::media::{
     media_clear, media_init, media_is_supported, media_set_play_mode, media_set_state,
-    media_set_track, single_instance_acquire, MediaPlayState, MediaRepeatMode,
+    media_set_timeline, media_set_track, single_instance_acquire, MediaPlayState, MediaRepeatMode,
 };
 
 #[test]
@@ -94,11 +94,18 @@ fn smtc_accepts_play_mode() {
     }
     media_set_play_mode(MediaRepeatMode::All, true).expect("设置随机应成功");
     media_set_play_mode(MediaRepeatMode::Off, false).expect("复位应成功");
+
+    // 时间轴：Windows 浮层的进度条靠它。位置超出时长要夹到时长内，
+    // 时长未知（0）时也不能报错
+    media_set_timeline(42.0, 180.0).expect("同步时间轴应成功");
+    media_set_timeline(999.0, 180.0).expect("位置超出时长时不应失败");
+    media_set_timeline(f64::NAN, 0.0).expect("非法值不应失败");
     // 三个事件（按钮 / 循环 / 随机）能在真机上注册成功：注册失败的话浮层里
     // 点按钮不会有任何回调，这里直接把它变成红。
     // `smtc` 模块只在 Windows 编译，非 Windows 上整块跳过
     #[cfg(windows)]
-    rust_lib_lamp_player::smtc::listen(|_| {}).expect("注册系统事件应成功");
+    // 拖动进度条那条事件也一起注册：浮层里拖进度靠它
+    rust_lib_lamp_player::smtc::listen(|_| {}, |_| {}).expect("注册系统事件应成功");
     media_clear().ok();
 }
 

@@ -4,13 +4,19 @@
 //! 平台实现里的同名函数会造成重复绑定，所以实现层单独成模块。
 
 /// 系统媒体键发来的命令（与 `api::media::MediaCommand` 一一对应）
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// `SeekTo` 带位置，所以整体不再是 `Eq`。它没有对应的 `MediaCommand` 变体：
+/// 拖动位置走单独一条 `f64` 流（见 `api::media::media_seek_requests`），
+/// 免得给 frb 导出枚举加字段、在 Dart 侧生成一整套 sealed class。
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Play,
     Pause,
     Next,
     Previous,
     Stop,
+    /// 系统浮层里拖了进度条：跳到这个秒数
+    SeekTo(f64),
     /// 系统浮层里改了循环模式
     Repeat(RepeatMode),
     /// 系统浮层里改了随机开关
@@ -76,18 +82,23 @@ mod imp {
         smtc::set_play_mode(repeat, shuffle)
     }
 
+    pub fn set_timeline(position_secs: f64, duration_secs: f64) -> Result<()> {
+        smtc::set_timeline(position_secs, duration_secs)
+    }
+
     pub fn clear() -> Result<()> {
         smtc::clear()
     }
 
-    pub fn listen<F>(on_command: F)
+    pub fn listen<F, G>(on_command: F, on_seek: G)
     where
         F: Fn(Command) + Send + Sync + 'static,
+        G: Fn(f64) + Send + Sync + 'static,
     {
         if LISTENING.swap(true, Ordering::SeqCst) {
             return;
         }
-        let result = smtc::listen(move |command| on_command(command.into()));
+        let result = smtc::listen(move |command| on_command(command.into()), on_seek);
         if let Err(error) = &result {
             // 注册失败允许下次重试
             LISTENING.store(false, Ordering::SeqCst);
@@ -109,6 +120,7 @@ mod imp {
                     smtc::RepeatMode::Track => RepeatMode::Track,
                 }),
                 smtc::Command::Shuffle(enabled) => Command::Shuffle(enabled),
+                smtc::Command::SeekTo(seconds) => Command::SeekTo(seconds),
             }
         }
     }
@@ -152,13 +164,18 @@ mod imp {
         bail!("当前平台不支持系统媒体控制")
     }
 
+    pub fn set_timeline(_position_secs: f64, _duration_secs: f64) -> Result<()> {
+        bail!("当前平台不支持系统媒体控制")
+    }
+
     pub fn clear() -> Result<()> {
         Ok(())
     }
 
-    pub fn listen<F>(_on_command: F)
+    pub fn listen<F, G>(_on_command: F, _on_seek: G)
     where
         F: Fn(Command) + Send + Sync + 'static,
+        G: Fn(f64) + Send + Sync + 'static,
     {
     }
 
@@ -176,6 +193,6 @@ mod imp {
 }
 
 pub use imp::{
-    acquire, clear, init, listen, set_play_mode, set_state, set_track, signal_existing,
-    take_activation,
+    acquire, clear, init, listen, set_play_mode, set_state, set_timeline, set_track,
+    signal_existing, take_activation,
 };

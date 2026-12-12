@@ -524,8 +524,10 @@ Windows 系统媒体控制（SMTC）、全局媒体键（`RegisterHotKey`）与�
 | `media_set_track(title, artist, album, cover_path: Option<String>) -> Result<()>` | `Future<void> mediaSetTrack({required String title, required String artist, required String album, String? coverPath})` | 否 | **已实现** |
 | `media_set_state(state: MediaPlayState) -> Result<()>` | `Future<void> mediaSetState({required MediaPlayState state})` | 否 | **已实现** |
 | `media_set_play_mode(repeat: MediaRepeatMode, shuffle: bool) -> Result<()>` | `Future<void> mediaSetPlayMode({required MediaRepeatMode repeat, required bool shuffle})` | 否 | **已实现** |
+| `media_set_timeline(position_secs: f64, duration_secs: f64) -> Result<()>` | `Future<void> mediaSetTimeline({required double positionSecs, required double durationSecs})` | 否 | **已实现** |
 | `media_clear() -> Result<()>` | `Future<void> mediaClear()` | 否 | **已实现** |
 | `media_commands() -> Stream<MediaCommand>` | `Stream<MediaCommand> mediaCommands()` | — | **已实现** |
+| `media_seek_requests() -> Stream<f64>` | `Stream<double> mediaSeekRequests()` | — | **已实现** |
 | `single_instance_acquire() -> Result<bool>` | `Future<bool> singleInstanceAcquire()` | 否 | **已实现** |
 | `single_instance_signal_existing() -> Result<bool>` | `Future<bool> singleInstanceSignalExisting()` | 否 | **已实现** |
 | `single_instance_take_activation() -> bool` | `bool singleInstanceTakeActivation()` | 是 | **已实现** |
@@ -545,6 +547,12 @@ Windows 系统媒体控制（SMTC）、全局媒体键（`RegisterHotKey`）与�
   覆盖；播放模式一变（启动恢复、按钮轮换、系统请求回写）都要再同步一次。
   两个属性变更走 `AutoRepeatModeChangeRequested` / `ShuffleEnabledChangeRequested`
   事件，不是 `ButtonPressed`。
+- **时间轴**：`media_set_timeline` 报位置与总时长，浮层才会画出进度条；
+  位置由系统按 1× 速率自己推进，调用方每秒补一次即可。`duration_secs <= 0`
+  表示时长未知，起止都按 0 报（不画假进度条）。浮层里拖进度条走
+  `PlaybackPositionChangeRequested`，通过 `media_seek_requests` 这条单独的
+  `f64` 流发出——不给 `MediaCommand` 加带字段的变体，免得 Dart 侧多出一套
+  sealed class。应用 seek 完要立刻再报一次时间轴，否则浮层的进度条会弹回去。
 - **媒体键只走 SMTC 一条路，没有全局注册**：`RegisterHotKey` 会让应用空闲时全局
   独占、吃掉别的播放器的媒体键；改成「只在出声时占用」又在暂停后把键交还系统，
   再按播放常常落不到本应用。交给系统按「谁在播放」路由后，暂停时 SMTC 会话仍在，

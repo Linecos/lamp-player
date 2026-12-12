@@ -24,6 +24,7 @@ class SmtcBridge {
     required this.onStop,
     required this.onRepeatChanged,
     required this.onShuffleChanged,
+    required this.onSeek,
   });
 
   final Future<void> Function() onPlay;
@@ -38,7 +39,11 @@ class SmtcBridge {
   /// 系统浮层里改了随机开关
   final void Function(bool shuffle) onShuffleChanged;
 
+  /// 系统浮层里拖了进度条：跳到这个秒数
+  final void Function(double seconds) onSeek;
+
   StreamSubscription<media.MediaCommand>? _subscription;
+  StreamSubscription<double>? _seekSubscription;
   bool _available = false;
   bool _starting = false;
 
@@ -61,6 +66,7 @@ class SmtcBridge {
       }
       await media.mediaInit();
       _subscription = media.mediaCommands().listen(_handleCommand);
+      _seekSubscription = media.mediaSeekRequests().listen(_handleSeek);
       _available = true;
     } catch (_) {
       // 非 Windows、系统禁用 SMTC、或 widget 测试里桥接未初始化：
@@ -139,6 +145,42 @@ class SmtcBridge {
     }
   }
 
+  /// 上次报给系统浮层的位置 / 总时长（秒）：只在变化够大时再报
+  double? _lastTimelinePosition;
+  double? _lastTimelineDuration;
+
+  /// 把播放进度同步给系统浮层（进度条 + 可拖动）。
+  ///
+  /// 不跟 250ms 的进度轮询同频：`Position` 由系统按 1× 速率自己往前推，
+  /// 每秒补一次就够，每次都是一趟 WinRT 调用。
+  Future<void> updateTimeline({
+    required double position,
+    required double duration,
+  }) async {
+    if (!_available) {
+      // 不在这里 `_ensureStarted`：没有曲目时不该为了进度去拉起 SMTC
+      return;
+    }
+    final double total = duration.isFinite && duration > 0 ? duration : 0;
+    final double current = position.isFinite && position > 0
+        ? position.clamp(0.0, total)
+        : 0.0;
+    final bool same =
+        _lastTimelinePosition != null &&
+        (current - _lastTimelinePosition!).abs() < 1.0 &&
+        (total - (_lastTimelineDuration ?? -1)).abs() < 0.5;
+    if (same) {
+      return;
+    }
+    _lastTimelinePosition = current;
+    _lastTimelineDuration = total;
+    try {
+      await media.mediaSetTimeline(positionSecs: current, durationSecs: total);
+    } catch (error) {
+      debugPrint('同步系统播放进度失败：$error');
+    }
+  }
+
   Future<void> clear() async {
     if (!_available) {
       return;
@@ -146,6 +188,8 @@ class SmtcBridge {
     _lastPath = null;
     _failedPath = null;
     _failedCount = 0;
+    _lastTimelinePosition = null;
+    _lastTimelineDuration = null;
     try {
       await media.mediaClear();
     } catch (error) {
@@ -215,9 +259,18 @@ class SmtcBridge {
     }
   }
 
+  void _handleSeek(double seconds) {
+    if (!seconds.isFinite) {
+      return;
+    }
+    onSeek(seconds);
+  }
+
   Future<void> dispose() async {
     await _subscription?.cancel();
     _subscription = null;
+    await _seekSubscription?.cancel();
+    _seekSubscription = null;
     await clear();
     _available = false;
   }

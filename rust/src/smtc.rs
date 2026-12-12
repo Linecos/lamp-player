@@ -13,12 +13,15 @@
 use anyhow::{anyhow, Result};
 use std::sync::{Mutex, OnceLock};
 use windows::core::HSTRING;
+use windows::Foundation::TimeSpan;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Playback::MediaPlayer;
 use windows::Media::{
     AutoRepeatModeChangeRequestedEventArgs, MediaPlaybackAutoRepeatMode, MediaPlaybackStatus,
-    MediaPlaybackType, ShuffleEnabledChangeRequestedEventArgs, SystemMediaTransportControls,
+    MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs,
+    ShuffleEnabledChangeRequestedEventArgs, SystemMediaTransportControls,
     SystemMediaTransportControlsButton, SystemMediaTransportControlsButtonPressedEventArgs,
+    SystemMediaTransportControlsTimelineProperties,
 };
 use windows::Storage::Streams::{
     DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference,
@@ -26,13 +29,17 @@ use windows::Storage::Streams::{
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 /// 系统发来的控制命令
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// 带 `f64` 之后不再是 `Eq`：只比较相等性就够了。
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Play,
     Pause,
     Next,
     Previous,
     Stop,
+    /// 系统浮层里拖了进度条：跳到这个秒数
+    SeekTo(f64),
     /// 系统浮层里点了「循环」（None / 列表 / 单曲，三档）
     Repeat(RepeatMode),
     /// 系统浮层里点了「随机」
@@ -288,13 +295,75 @@ pub fn set_play_mode(repeat: RepeatMode, shuffle: bool) -> Result<()> {
     Ok(())
 }
 
+/// 把当前进度同步给系统浮层。
+///
+/// Windows 的媒体浮层靠这组属性画进度条、也让浮层能拖动 seek：只报
+/// `Position` 而不报 `EndTime` 时，浮层不显示进度条。`Position` 由系统按
+/// `PlaybackRate` 自己往前推，所以调用方每秒报一次就够，不必跟 250ms 的
+/// 进度轮询同频。
+///
+/// `duration_secs <= 0`（时长未知）时把起止都按 0 报：浮层会收起进度条，
+/// 但保留曲目信息，不会显示一条拉到头的假进度。
+pub fn set_timeline(position_secs: f64, duration_secs: f64) -> Result<()> {
+    ensure_com()?;
+    let guard = lock();
+    let session = guard.as_ref().ok_or_else(|| anyhow!("SMTC 未初始化"))?;
+
+    let duration = sanitize_seconds(duration_secs);
+    let end = time_span(duration);
+    let start = time_span(0.0);
+    let position = time_span(sanitize_seconds(position_secs).min(duration));
+
+    let props = SystemMediaTransportControlsTimelineProperties::new()
+        .map_err(|error| anyhow!("创建时间轴属性失败: {error}"))?;
+    props
+        .SetStartTime(start)
+        .map_err(|error| anyhow!("设置起始时间失败: {error}"))?;
+    props
+        .SetEndTime(end)
+        .map_err(|error| anyhow!("设置总时长失败: {error}"))?;
+    props
+        .SetPosition(position)
+        .map_err(|error| anyhow!("设置播放位置失败: {error}"))?;
+    props
+        .SetMinSeekTime(start)
+        .map_err(|error| anyhow!("设置可拖动起点失败: {error}"))?;
+    props
+        .SetMaxSeekTime(end)
+        .map_err(|error| anyhow!("设置可拖动终点失败: {error}"))?;
+
+    session
+        .smtc
+        .UpdateTimelineProperties(&props)
+        .map_err(|error| anyhow!("提交时间轴失败: {error}"))?;
+    // 正常速度播放；变速播放本应用没有，报 1.0 让浮层按真实时间推进
+    let _ = session.smtc.SetPlaybackRate(1.0);
+    Ok(())
+}
+
+/// 秒 → WinRT 的 100ns 时间片；负数与 NaN 都按 0 处理
+fn sanitize_seconds(seconds: f64) -> f64 {
+    if seconds.is_finite() && seconds > 0.0 {
+        seconds
+    } else {
+        0.0
+    }
+}
+
+fn time_span(seconds: f64) -> TimeSpan {
+    TimeSpan {
+        Duration: (seconds * 10_000_000.0).round() as i64,
+    }
+}
+
 /// 订阅系统按钮事件。
 ///
 /// 只注册一次：重复订阅会让每个媒体键触发多次。回调在 WinRT 线程上执行，
 /// 实现方（`api::media`）负责把它送进 ff i 流。
-pub fn listen<F>(on_command: F) -> Result<()>
+pub fn listen<F, G>(on_command: F, on_seek: G) -> Result<()>
 where
     F: Fn(Command) + Send + Sync + 'static,
+    G: Fn(f64) + Send + Sync + 'static,
 {
     ensure_com()?;
     let guard = lock();
@@ -361,5 +430,24 @@ where
             Ok(())
         }))
         .map_err(|error| anyhow!("注册随机事件失败: {error}"))?;
+
+    // 浮层里拖动进度条：只发「请求位置」，应用自己 seek 完再把新位置报回去。
+    // 报过时间轴（`set_timeline`）之后这条事件才会触发。
+    let on_seek = std::sync::Arc::new(on_seek);
+    session
+        .smtc
+        .PlaybackPositionChangeRequested(&TypedEventHandler::<
+            SystemMediaTransportControls,
+            PlaybackPositionChangeRequestedEventArgs,
+        >::new(move |_, args| {
+            let Some(args) = args.as_ref() else {
+                return Ok(());
+            };
+            if let Ok(position) = args.RequestedPlaybackPosition() {
+                on_seek(position.Duration as f64 / 10_000_000.0);
+            }
+            Ok(())
+        }))
+        .map_err(|error| anyhow!("注册拖动进度事件失败: {error}"))?;
     Ok(())
 }

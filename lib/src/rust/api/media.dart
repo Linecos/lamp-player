@@ -7,6 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+// These functions are ignored because they are not marked as `pub`: `command_sink`, `dispatch_command`, `dispatch_seek`, `ensure_listening`, `seek_sink`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
 
 /// 当前平台是否支持 SMTC（Dart 侧据此决定是否订阅事件）
@@ -32,6 +33,19 @@ Future<void> mediaSetTrack({
 Future<void> mediaSetState({required MediaPlayState state}) =>
     RustLib.instance.api.crateApiMediaMediaSetState(state: state);
 
+/// 同步播放进度到系统浮层。
+///
+/// Windows 的媒体浮层靠这组属性画进度条、也让浮层能拖动 seek：不报总时长
+/// 就只显示曲目信息、没有进度条。位置由系统按 1× 速率自己往前推，调用方
+/// 每秒报一次足够。
+Future<void> mediaSetTimeline({
+  required double positionSecs,
+  required double durationSecs,
+}) => RustLib.instance.api.crateApiMediaMediaSetTimeline(
+  positionSecs: positionSecs,
+  durationSecs: durationSecs,
+);
+
 /// 清空曲目信息并停用 SMTC（退出前调用）
 Future<void> mediaClear() => RustLib.instance.api.crateApiMediaMediaClear();
 
@@ -47,9 +61,16 @@ Future<void> mediaSetPlayMode({
   shuffle: shuffle,
 );
 
-/// 订阅系统按钮事件流。重复调用会重复注册，Dart 侧只订阅一次。
+/// 订阅系统按钮事件流。
 Stream<MediaCommand> mediaCommands() =>
     RustLib.instance.api.crateApiMediaMediaCommands();
+
+/// 订阅系统浮层拖动进度条的请求（要跳到的秒数）。
+///
+/// 单独的流而不是给 [`MediaCommand`] 加带字段的变体：frb 的导出枚举一旦带
+/// 载荷，Dart 侧就要生成 sealed class / freezed，为一个 `f64` 不值当。
+Stream<double> mediaSeekRequests() =>
+    RustLib.instance.api.crateApiMediaMediaSeekRequests();
 
 /// 申请成为唯一实例；`false` 表示已有实例在运行
 Future<bool> singleInstanceAcquire() =>

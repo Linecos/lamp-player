@@ -42,6 +42,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_StreamSink_desktop_lyrics_command_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<double> dco_decode_StreamSink_f_64_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<Float32List> dco_decode_StreamSink_list_prim_f_32_strict_Sse(
     dynamic raw,
   );
@@ -223,6 +226,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   RustStreamSink<DesktopLyricsCommand>
   sse_decode_StreamSink_desktop_lyrics_command_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<double> sse_decode_StreamSink_f_64_Sse(
     SseDeserializer deserializer,
   );
 
@@ -425,6 +433,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_desktop_lyrics_command_Sse(
     RustStreamSink<DesktopLyricsCommand> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_f_64_Sse(
+    RustStreamSink<double> self,
     SseSerializer serializer,
   );
 

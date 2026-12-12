@@ -249,6 +249,7 @@ class _LibraryPageState extends State<LibraryPage>
     onStop: _mediaStop,
     onRepeatChanged: _mediaRepeatChanged,
     onShuffleChanged: _mediaShuffleChanged,
+    onSeek: _seekFromMediaCenter,
   );
 
   /// 上一次推给任务栏悬停预览的封面路径：同一首的播放 / 暂停不必重读文件

@@ -448,6 +448,7 @@ extension _PlaybackSection on _LibraryPageState {
     );
     if (stopped) {
       unawaited(_media.setState(MediaSessionState.stopped));
+      unawaited(_media.updateTimeline(position: 0, duration: 0));
       return;
     }
     unawaited(
@@ -1601,6 +1602,7 @@ extension _PlaybackSection on _LibraryPageState {
       }
       _position = seconds;
       _publishProgress();
+      unawaited(_media.updateTimeline(position: seconds, duration: _duration));
       // 拖动位置也要落盘：暂停着拖几下就退出，重启该停在新位置而不是旧位置。
       // 走 400ms 合并窗口，键盘连按快进不会每下都写一次盘。
       _scheduleSessionSave();
@@ -1658,6 +1660,17 @@ extension _PlaybackSection on _LibraryPageState {
   }
 
   /// 键盘快进 / 快退 5 秒
+  /// 系统浮层里拖了进度条：跳到那个位置。
+  ///
+  /// 位置可能落在时长之外（浮层按它自己的取整值发过来），这里夹一次；
+  /// seek 完 `_seekTo` 会把新位置报回给浮层，浮层的进度条才不会弹回去。
+  void _seekFromMediaCenter(double seconds) {
+    final double target = _duration > 0
+        ? seconds.clamp(0.0, _duration)
+        : seconds;
+    unawaited(_seekTo(target));
+  }
+
   Future<void> _seekBy(double delta) async {
     if (_currentTrack == null || !_isAvailable) {
       return;
@@ -1768,6 +1781,8 @@ extension _PlaybackSection on _LibraryPageState {
       }
       _isPlaying = state == rust.PlaybackState.playing;
       _publishProgress();
+      // 系统浮层的进度条：内部按 1 秒节流，不必跟 250ms 轮询同频
+      unawaited(_media.updateTimeline(position: position, duration: duration));
       _accumulatePlayTime(position);
       if (state == rust.PlaybackState.stopped) {
         _stopPositionPolling();
