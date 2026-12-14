@@ -871,8 +871,10 @@ class CoverShadow extends StatelessWidget {
 /// [backdrop] 垫在 [cover] 底下（见 [coverFlightBackdrop]）：大图还没解出来的
 /// 头几帧先拿它顶上，解好之后被 [cover] 直接盖住。
 ///
-/// [contentScale] 是「画面里那张封面相对飞行框的缩放」（暂停态正在播放页是 0.9）：
-/// 飞行框按 Hero 给的矩形走，内容再乘这一下，终点才和落地后的画面一样大。
+/// [pageContentScale] 是「页面那头画面里的封面相对飞行框的缩放」（暂停态是 0.9）：
+/// 飞行框按 Hero 给的矩形走，内容再乘这一下，页面那头才和落地后的画面一样大。
+/// 播放岛那端恒为 1，中间按飞行进度插值——写死成 0.9 的话，收回到播放岛的最后
+/// 一帧会从小一号弹回原大（看着「抖一下」）。
 Widget coverFlightShuttle({
   required double size,
   required Widget cover,
@@ -882,7 +884,7 @@ Widget coverFlightShuttle({
   double fromSize = 0,
   double fromRadius = 0,
   double toRadius = 0,
-  double contentScale = 1,
+  double pageContentScale = 1,
 }) {
   // 两张图同一个盒子、同一份裁剪：垫底那张按自己的尺寸画，再整体拉到飞行框
   final Widget picture = backdrop == null
@@ -922,6 +924,9 @@ Widget coverFlightShuttle({
       // 按逻辑像素插值，再换算回 shuttle 坐标（缩放前的边长）
       final double localRadius =
           (fromRadius + (toRadius - fromRadius) * t) * size / side;
+      // 内容缩放：播放岛那端 1，页面那头按暂停与否取 [pageContentScale]。
+      // 和圆角用同一个进度，两端都与真实封面严丝合缝
+      final double contentScale = 1 + (pageContentScale - 1) * t;
       final Widget shaded = toRadius > 0 && localRadius > 0
           ? ClipRRect(
               borderRadius: BorderRadius.circular(localRadius),

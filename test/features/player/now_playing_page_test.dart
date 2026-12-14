@@ -2152,6 +2152,94 @@ void main() {
       reason: '落地后画面里那张也是 0.9，两头对得上',
     );
   });
+
+  testWidgets('暂停着收起详情页时，飞行内容回到播放岛前已经推回原大', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final Track track = sampleTrack(title: '归航', artist: '林间电台', album: '夜之专辑');
+    final ValueNotifier<NowPlayingData> notifier =
+        ValueNotifier<NowPlayingData>(_data(track: track, isPlaying: false));
+    addTearDown(notifier.dispose);
+
+    final GlobalKey<NavigatorState> navKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navKey,
+        theme: AppTheme.light(AppTheme.defaultSeed),
+        home: Scaffold(
+          body: Center(
+            child: Hero(
+              tag: coverHeroTag,
+              child: const SizedBox(
+                key: ValueKey<String>('island-cover-box'),
+                width: 56,
+                height: 56,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    navKey.currentState!.push(
+      NowPlayingPageRoute(
+        builder: (BuildContext context) => NowPlayingPage(
+          data: notifier,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (double seconds) async {},
+          onShowQueue: () {},
+          onCyclePlayMode: () {},
+          lyricsLoader: (String path) async => const TrackLyrics(
+            lines: <LyricLine>[],
+            plain: '',
+            source: 'none',
+          ),
+          sleepTimer: SleepTimer(
+            isPlaying: () => notifier.value.isPlaying,
+            position: () => notifier.value.position,
+            duration: () => notifier.value.duration,
+            pause: () async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final double size = tester
+        .getRect(find.byKey(const ValueKey<String>('now-playing-cover-box')))
+        .width;
+    // 暂停态收起：飞行框从大封面缩回播放岛那 56
+    navKey.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 295));
+
+    final Rect flying = tester.getRect(
+      find.byKey(const ValueKey<String>('cover-shuttle')),
+    );
+    final Transform content = tester.widget<Transform>(
+      find.byKey(const ValueKey<String>('cover-shuttle-content')),
+    );
+    // `cover-shuttle-content` 的矩阵是「铺满飞行框的缩放 × 内容自身的缩放」，
+    // 除以前者才是内容相对飞行框的比例
+    final double shrink = content.transform.entry(0, 0) / (flying.width / size);
+
+    expect(
+      shrink,
+      closeTo(1, 0.03),
+      reason: '播放岛那端封面是原大：飞行末尾的内容缩放要回到 1，否则落地弹一下',
+    );
+    expect(
+      flying.width * shrink,
+      closeTo(56, 4),
+      reason: '落地前那一刻画面里的封面已经和播放岛一样大',
+    );
+  });
 }
 
 /// 只记录调用次数的窗口控制假实现

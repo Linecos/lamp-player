@@ -1326,7 +1326,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                             // 两端都按「封面框」走：Hero 量到的是这个 `SizedBox`
                             // 的尺寸，和播放状态无关，开关页面时飞行尺寸稳定。
                             // 暂停时画面里少的那 10% 由里面的 `AnimatedScale`
-                            // 和飞行 shuttle 的 `contentScale` 一起出。
+                            // 和飞行 shuttle 的 `pageContentScale` 一起出。
                             createRectTween: (Rect? begin, Rect? end) =>
                                 RectTween(begin: begin, end: end),
                             // 飞行期间两端默认都换成空白占位，图片流随之松开：
@@ -1363,9 +1363,12 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                             flightShuttleBuilder: (_, _, _, _, _) =>
                                 coverFlightShuttle(
                                   size: size,
-                                  // 暂停时画面里那张是 0.9：飞行的内容也乘同一个
-                                  // 缩放，终点才能和落地后的封面无缝接上
-                                  contentScale: playing ? 1 : pausedCoverScale,
+                                  // 暂停时画面里那张是 0.9：页面这端的飞行内容也乘
+                                  // 同一个缩放（播放岛那端恒为 1，中间插值），
+                                  // 两头落地都不会弹一下
+                                  pageContentScale: playing
+                                      ? 1
+                                      : pausedCoverScale,
                                   // 大图是冷解码（大封面卸载即 evict），飞行头一两帧
                                   // 还没解出来：垫一层播放岛那份小图顶上，否则两端
                                   // 都换成占位时画面上什么都没有（「封面闪一下」）
