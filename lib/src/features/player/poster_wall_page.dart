@@ -631,6 +631,13 @@ class _PosterWallPageState extends State<PosterWallPage>
     }
     _currentPath = path;
     _currentIndex = index;
+    if (!mounted) {
+      return;
+    }
+    // 曲目变了就得重建一次：下面 [_followCurrent] 在大卡已经在正确的歌上时
+    // 只挪镜头、不重建（见那里的 `_grown == copy`），不先把格子重画一遍的话
+    // 大卡会停在旧曲目上——一直等到下一次整页刷新（比如 5 秒后控件淡出）才变。
+    setState(() {});
     if (_scene == null) {
       return;
     }
@@ -640,8 +647,6 @@ class _PosterWallPageState extends State<PosterWallPage>
     }
     if (_follow) {
       _followCurrent(animate: true);
-    } else {
-      setState(() {});
     }
   }
 
@@ -678,7 +683,12 @@ class _PosterWallPageState extends State<PosterWallPage>
     _scheduleCoverPrecache();
   }
 
-  void _followCurrent({required bool animate}) {
+  /// 跟随当前曲目。
+  ///
+  /// [toNearest] 为 true 时按「离画面中心最近的那份拷贝」走（定位用）。
+  /// 否则大卡本身就是这首歌时（用户刚点了这张卡的播放 / 点格把它放大了）
+  /// 就留在原地：换到别的拷贝会从鼠标底下跳走。
+  void _followCurrent({required bool animate, bool toNearest = false}) {
     final PosterWallScene? scene = _scene;
     final PosterWallViewport? viewport = _viewport;
     if (scene == null || viewport == null || scene.songCount <= 0) {
@@ -686,11 +696,11 @@ class _PosterWallPageState extends State<PosterWallPage>
       return;
     }
     final int index = _currentIndex >= 0 ? _currentIndex : 0;
-    final PosterWallSlot? copy = scene.nearestCopy(
-      index,
-      _camera.position,
-      viewport.cardCenter,
-    );
+    final PosterWallSlot? grown = _grown;
+    final PosterWallSlot? copy =
+        !toNearest && grown != null && scene.tileAt(grown).song == index
+        ? grown
+        : scene.nearestCopy(index, _camera.position, viewport.cardCenter);
     if (copy == null) {
       setState(() {});
       return;
@@ -1183,7 +1193,7 @@ class _PosterWallPageState extends State<PosterWallPage>
     //
     // 最近的那份正好已经是当前大卡时，[_followCurrent] 只挪镜头、不重建，
     // 不会在它背后缩出一层半透明副本（虚影）。
-    _followCurrent(animate: true);
+    _followCurrent(animate: true, toNearest: true);
   }
 
   /// 快进 / 快退；墙只拿到「绝对秒数」的 onSeek，当前位置自己算

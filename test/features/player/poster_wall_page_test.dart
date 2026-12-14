@@ -264,6 +264,82 @@ void main() {
     expect(playNext, played, reason: '下一首播放拿到的也是这一首的下标');
   });
 
+  testWidgets('开着自动跟随时，点卡片上的播放，大卡立刻换成新曲目', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final List<Track> tracks = <Track>[
+      for (int i = 0; i < 12; i += 1)
+        sampleTrack(title: '跟进 $i', artist: '歌手 $i'),
+    ];
+    final PlaybackQueue queue = PlaybackQueue(tracks: tracks, index: 2);
+    final ValueNotifier<NowPlayingData> data = ValueNotifier<NowPlayingData>(
+      NowPlayingData(
+        track: tracks[2],
+        isPlaying: true,
+        position: 10,
+        duration: 180,
+        isAvailable: true,
+      ),
+    );
+    addTearDown(data.dispose);
+
+    int played = -1;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(_seed),
+        home: PosterWallPage(
+          queue: queue,
+          data: data,
+          onTogglePlay: () async {},
+          onPrevious: () async {},
+          onNext: () async {},
+          onSeek: (_) {},
+          onPlayIndex: (int index) => played = index,
+          onOpenNowPlaying: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // 点一张别的歌的格子放大，再点卡上的「播放」
+    final Finder tile = find.byWidgetPredicate(
+      (Widget widget) =>
+          widget.key is ValueKey<String> &&
+          (widget.key! as ValueKey<String>).value.startsWith(
+            'poster-tile-0:0:',
+          ) &&
+          (widget.key! as ValueKey<String>).value != 'poster-tile-0:0:2',
+    );
+    await tester.tap(tile.first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey<String>('poster-play-this')));
+    await tester.pump();
+    expect(played, isNonNegative);
+
+    // 真正开始放：队列跳过去，进度通知跟着到（真机里由播放轮询推过来）
+    queue.jumpTo(played);
+    data.value = NowPlayingData(
+      track: queue.tracks[played],
+      isPlaying: true,
+      position: 0,
+      duration: 200,
+      isAvailable: true,
+    );
+    await tester.pump();
+
+    expect(
+      find.byKey(const ValueKey<String>('poster-current-badge')),
+      findsOneWidget,
+      reason: '大卡要当场换成新曲目的「正在播放」卡，不能停在旧内容上',
+    );
+    expect(find.text('正在播放 · ${played + 1}'), findsOneWidget);
+  });
+
   testWidgets('海报墙设置可以调染色、视角、关灯、序号和跟随', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1100, 800);
     tester.view.devicePixelRatio = 1;
