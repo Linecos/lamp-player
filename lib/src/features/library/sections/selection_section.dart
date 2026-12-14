@@ -615,6 +615,8 @@ extension _SelectionSection on _LibraryPageState {
           return;
         }
         _applyRemovedPaths(paths);
+        // 音乐库分区的隐藏列表靠这个信号重拉（同单首隐藏那条）
+        markLibraryChanged();
         // 歌单曲目数会跟着变，网格里的数字要重读
         await _loadPlaylists();
         if (!mounted) {

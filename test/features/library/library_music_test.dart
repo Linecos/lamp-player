@@ -66,6 +66,34 @@ void main() {
     expect(find.text('潮汐'), findsOneWidget, reason: '其它曲目不受影响');
   });
 
+  testWidgets('隐藏歌曲会广播一次曲库变化，音乐库的隐藏列表才跟着重拉', (WidgetTester tester) async {
+    final FakeLibraryRepository repository = await pumpLibrary(
+      tester,
+      tracks: twoTracks(),
+    );
+    int changes = 0;
+    void listener() => changes += 1;
+    libraryRevision.addListener(listener);
+    addTearDown(() => libraryRevision.removeListener(listener));
+
+    final TestGesture gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await gesture.down(tester.getCenter(find.text('夜航')));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('隐藏歌曲'));
+    await tester.pumpAndSettle();
+
+    expect(repository.hideTracksCalls, 1);
+    expect(
+      changes,
+      greaterThan(0),
+      reason: '音乐库里「被隐藏的歌曲」只在 initState 拉一次，只靠这个信号重拉',
+    );
+  });
+
   testWidgets('别处恢复隐藏歌曲后曲库自动重载', (WidgetTester tester) async {
     final FakeLibraryRepository repository = await pumpLibrary(
       tester,

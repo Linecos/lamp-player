@@ -1249,6 +1249,9 @@ extension _PlaybackSection on _LibraryPageState {
         return;
       }
       _applyRemovedPaths(<String>{track.path});
+      // 音乐库分区里「被隐藏的歌曲」是常驻的，只在 initState 拉一次、靠这个
+      // 信号重拉：不发的话切过去看到的还是隐藏前的列表
+      markLibraryChanged();
       // 歌单曲目数会跟着变，网格里的数字要重读
       await _loadPlaylists();
       if (!mounted) {

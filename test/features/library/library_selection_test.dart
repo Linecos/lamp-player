@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lamp_player/src/features/library/library_revision.dart';
 import 'package:lamp_player/src/features/library/widgets/track_list_view.dart';
 import 'package:lamp_player/src/rust/api/model.dart';
 
@@ -190,6 +191,10 @@ void main() {
       tester,
       tracks: twoTracks(),
     );
+    int changes = 0;
+    void listener() => changes += 1;
+    libraryRevision.addListener(listener);
+    addTearDown(() => libraryRevision.removeListener(listener));
     await _enterSelection(tester);
     await _selectAll(tester);
 
@@ -206,6 +211,7 @@ void main() {
     expect(repository.hideTracksCalls, 1);
     expect(repository.lastHiddenPaths, hasLength(2));
     expect(repository.tracks, isEmpty);
+    expect(changes, greaterThan(0), reason: '批量隐藏也要通知音乐库的隐藏列表重拉');
     expect(find.text('已隐藏 2 首'), findsOneWidget);
     expect(_rowBox('/music/夜航.mp3'), findsNothing, reason: '删除后应退出多选');
     expect(find.text('曲库还是空的'), findsOneWidget);
