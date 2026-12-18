@@ -819,8 +819,12 @@ class _ChoiceRowState<T> extends State<_ChoiceRow<T>> {
                     MenuController controller,
                     Widget? child,
                   ) => Material(
-                    color: scheme.surfaceContainerHigh,
-                    shape: const StadiumBorder(),
+                    // 弹窗底本身就是 surfaceContainerHigh，胶囊要用高一档 + 描边，
+                    // 否则和底同色看不见轮廓（和同弹窗里的未选中色卡同一套）
+                    color: scheme.surfaceContainerHighest,
+                    shape: StadiumBorder(
+                      side: BorderSide(color: scheme.outlineVariant),
+                    ),
                     clipBehavior: Clip.antiAlias,
                     // 选择框自带一层底：与左侧图标同色，文字才不会看着浮在卡片上
                     child: InkWell(
@@ -1472,6 +1476,7 @@ class _AccentColorRow extends StatelessWidget implements SettingsSearchable {
         builder: (BuildContext dialogContext) {
           // 读取 scope 注册依赖：控制器变化（选色 / 切风格）时弹窗内容跟着刷新
           final ThemeController current = ThemeScope.of(dialogContext);
+          final ColorScheme scheme = Theme.of(dialogContext).colorScheme;
           return AlertDialog(
             titlePadding: const EdgeInsets.fromLTRB(
               Spacing.lg,
@@ -1516,26 +1521,55 @@ class _AccentColorRow extends StatelessWidget implements SettingsSearchable {
                         ),
                         const SizedBox(width: Spacing.sm),
                         Expanded(
-                          child: DropdownButton<DynamicSchemeVariant>(
-                            key: const ValueKey<String>('variant-dropdown'),
-                            isExpanded: true,
-                            value: current.schemeVariant,
-                            items: <DropdownMenuItem<DynamicSchemeVariant>>[
-                              for (final (
-                                    DynamicSchemeVariant variant,
-                                    String label,
-                                  )
-                                  in AppTheme.variantOptions)
-                                DropdownMenuItem<DynamicSchemeVariant>(
-                                  value: variant,
-                                  child: Text(label),
+                          // 外面是 `DropdownButton` 自己的焦点 / 悬停水波纹：
+                          // `borderRadius` 同时管菜单圆角和按钮的 InkWell，半径
+                          // 传到 20 之后，点开那一下的灰底会在文字后面糊成一块
+                          // 圆角胶囊，下面还露着一截下划线，像阴影画坏了。
+                          // 这里去掉下划线、把按钮收进同形胶囊里，让水波纹正好
+                          // 铺满胶囊——既保留 DropdownButton，又是正常的选中态。
+                          child: Material(
+                            color: scheme.surfaceContainerHighest,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(Radii.sm),
+                              side: BorderSide(color: scheme.outlineVariant),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<DynamicSchemeVariant>(
+                                key: const ValueKey<String>('variant-dropdown'),
+                                isExpanded: true,
+                                value: current.schemeVariant,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: Spacing.md,
                                 ),
-                            ],
-                            onChanged: (DynamicSchemeVariant? variant) {
-                              if (variant != null) {
-                                unawaited(current.setSchemeVariant(variant));
-                              }
-                            },
+                                iconSize: 20,
+                                iconEnabledColor: scheme.onSurfaceVariant,
+                                // 菜单画成曲目右键菜单那样（`popupMenuTheme`）：
+                                // surfaceContainerHigh 底 + Radii.sm 圆角 + 同一档
+                                // 抬升阴影。默认的 canvas 底 + 直角跟别的浮层不是一套
+                                dropdownColor: scheme.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(Radii.sm),
+                                elevation: 3,
+                                items: <DropdownMenuItem<DynamicSchemeVariant>>[
+                                  for (final (
+                                        DynamicSchemeVariant variant,
+                                        String label,
+                                      )
+                                      in AppTheme.variantOptions)
+                                    DropdownMenuItem<DynamicSchemeVariant>(
+                                      value: variant,
+                                      child: Text(label),
+                                    ),
+                                ],
+                                onChanged: (DynamicSchemeVariant? variant) {
+                                  if (variant != null) {
+                                    unawaited(
+                                      current.setSchemeVariant(variant),
+                                    );
+                                  }
+                                },
+                              ),
+                            ),
                           ),
                         ),
                         const SizedBox(width: Spacing.md),

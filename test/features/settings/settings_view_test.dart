@@ -9,6 +9,7 @@ import 'package:lamp_player/src/features/settings/theme_controller.dart';
 import 'package:lamp_player/src/rust/api/model.dart';
 import 'package:lamp_player/src/rust/api/player.dart' as rust;
 import 'package:lamp_player/src/theme/app_theme.dart';
+import 'package:lamp_player/src/theme/tokens.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../support/fake_library.dart';
@@ -1080,6 +1081,70 @@ void main() {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     expect(prefs.getString(ThemeController.variantPrefsKey), 'vibrant');
     expect(prefs.getString(ThemeController.contrastPrefsKey), '1');
+  });
+
+  testWidgets('调色板风格下拉菜单跟曲目右键菜单同款圆角，不退回直角', (WidgetTester tester) async {
+    tester.view.physicalSize = canvas;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ThemeController controller = ThemeController();
+    await tester.pumpWidget(
+      ThemeScope(
+        controller: controller,
+        child: MaterialApp(
+          theme: AppTheme.light(controller.effectiveSeed),
+          home: const Scaffold(body: SettingsView()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await reveal(tester, find.text('强调色'));
+    await tester.tap(find.text('强调色'));
+    await tester.pumpAndSettle();
+
+    // 仍是 DropdownButton，但菜单外观对齐曲目右键菜单的 popupMenuTheme：
+    // surfaceContainerHigh 底、Radii.sm 圆角、M3 菜单那一档抬升阴影
+    final DropdownButton<DynamicSchemeVariant> dropdown = tester
+        .widget<DropdownButton<DynamicSchemeVariant>>(
+          find.byKey(const ValueKey<String>('variant-dropdown')),
+        );
+    final ColorScheme scheme = AppTheme.light(controller.effectiveSeed)
+        .colorScheme;
+    expect(
+      dropdown.borderRadius,
+      BorderRadius.circular(Radii.sm),
+      reason: '菜单要跟右键菜单同一个 20 圆角，默认是直角',
+    );
+    expect(dropdown.dropdownColor, scheme.surfaceContainerHigh);
+    expect(dropdown.elevation, 3, reason: '跟 M3 右键菜单同一档阴影');
+
+    // 触发按钮自己的水波纹也用这个 20 圆角：去掉下划线、收进同形胶囊里，
+    // 悬停 / 焦点那层灰底才正好铺满胶囊，不会在文字后露出一块歪的圆角阴影
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey<String>('variant-dropdown')),
+        matching: find.byType(DropdownButtonHideUnderline),
+      ),
+      findsOneWidget,
+      reason: '下划线要藏掉，否则会在胶囊下面露出一截',
+    );
+    final Material pill = tester.widget<Material>(
+      find
+          .ancestor(
+            of: find.byKey(const ValueKey<String>('variant-dropdown')),
+            matching: find.byType(Material),
+          )
+          .first,
+    );
+    expect(
+      (pill.shape! as RoundedRectangleBorder).borderRadius,
+      BorderRadius.circular(Radii.sm),
+      reason: '胶囊圆角要和按钮水波纹的 borderRadius 同半径',
+    );
+    expect(pill.color, scheme.surfaceContainerHighest);
   });
 
   testWidgets('默认配色是跟随系统（动态取色）', (WidgetTester tester) async {
